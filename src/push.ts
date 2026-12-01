@@ -48,8 +48,7 @@ export const PUSH_RATE_LIMIT = 10;
 const PUSH_RATE_WINDOW_MS = 60_000;
 /// 主機服務事件同一組密鑰＋event＋version 多久內只送一次。
 const HOST_SERVICE_DEDUP_MS = 24 * 60 * 60_000;
-/// 佇列暫停:同一組密鑰＋pane 多久內只送一次。主機端本來就承諾同一次暫停只送一次,這裡只擋重試與重複請求;
-/// 60 秒只用來擋重送與重試;「恢復後再暫停」(host 契約:會再送)通常相隔更久,會再收到。
+/// 佇列暫停:同一組密鑰＋pane 多久內只送一次(只擋重送與重試,「恢復後再暫停」通常相隔更久,會再收到)。
 const QUEUE_PAUSED_DEDUP_MS = 60_000;
 // MARK: - 推播配對(app)
 
