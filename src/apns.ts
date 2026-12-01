@@ -17,7 +17,20 @@ export function subtitleOf(hostName: string | null): { subtitle?: string } {
   return hostName === null ? {} : { subtitle: hostName };
 }
 
-export async function apnsReason(response: Response): Promise<string> {
+/// APNs 拒絕的結果;`tokenDead` 表示這個權杖不能再用(410 或 `DEAD_TOKEN_REASONS`)。
+export type ApnsRefusal = { status: number; reason: string; tokenDead: boolean };
+
+/// 讀 APNs 非 2xx 回應,權杖失效時執行 `deadTokenCleanup`(刪掉對應的配對或權杖)。失效權杖的判斷與清除只寫在這裡。
+export async function readApnsRefusal(response: Response, deadTokenCleanup: D1PreparedStatement): Promise<ApnsRefusal> {
+  const reason = await apnsReason(response);
+  const tokenDead = response.status === 410 || DEAD_TOKEN_REASONS.has(reason);
+  if (tokenDead) {
+    await deadTokenCleanup.run();
+  }
+  return { status: response.status, reason, tokenDead };
+}
+
+async function apnsReason(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { reason?: unknown };
     return typeof body.reason === "string" ? body.reason : "";
@@ -27,7 +40,8 @@ export async function apnsReason(response: Response): Promise<string> {
 }
 
 /// 送 Live Activity 更新(#54):`apns-push-type: liveactivity`、topic 加 `.push-type.liveactivity`、優先權 5(10 會耗掉每小時額度)。
-export type ApnsOptions = { pushType: "liveactivity"; priority: "5" | "10" };
+export type ApnsPriority = "5" | "10";
+export type ApnsOptions = { pushType: "liveactivity"; priority: ApnsPriority };
 
 export async function deliverToApns(env: Env, target: ApnsTarget, payload: Record<string, unknown>, options?: ApnsOptions): Promise<Response> {
   const liveActivity = options?.pushType === "liveactivity";

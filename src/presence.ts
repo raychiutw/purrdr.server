@@ -1,4 +1,4 @@
-import { ApiError, invalid, readJson, requireString } from "./http";
+import { invalid, readLimitedJson, rejectUnknownFields, requireKey, requireString } from "./http";
 import { subtitleOf } from "./apns";
 import { acceptsKind, findPairing, pairingKeyHash, requirePairing, type Pairing } from "./pairing";
 import { deliverWithDailyLimit } from "./push-delivery";
@@ -13,7 +13,6 @@ import { KIND } from "./push-kinds";
 ///   之後收到 `online` 心跳送 `host_recovered`;睡眠醒來(sleeping 到 online)不送。每次轉換只送一次。
 /// - 推播沿用每日上限的預留與還回:算進每日則數,達上限時略過、不補送(這次轉換已消耗)。
 
-const HEX_64 = /^[0-9a-f]{64}$/;
 const HEARTBEAT_FIELDS = new Set(["key", "state"]);
 const STATES = new Set(["online", "sleeping"]);
 const MAX_HEARTBEAT_BODY_BYTES = 256;
@@ -29,21 +28,10 @@ const PRESENCE_ALERTS: Record<PresenceKind, { titleLocKey: string; locKey: strin
 
 /// POST /v1/heartbeat:回傳 `needed`(這組配對有沒有開著離線或恢復通知)。
 export async function receiveHeartbeat(env: Env, request: Request): Promise<{ needed: boolean }> {
-  const text = await request.clone().text();
-  if (new TextEncoder().encode(text).length > MAX_HEARTBEAT_BODY_BYTES) {
-    throw new ApiError(413, "invalid_request", "Request body is too large.");
-  }
-  const fields = await readJson(request);
-  for (const field of Object.keys(fields)) {
-    if (!HEARTBEAT_FIELDS.has(field)) {
-      throw invalid(`Unknown field: ${field}.`);
-    }
-  }
-  const key = requireString(fields, "key");
+  const fields = await readLimitedJson(request, MAX_HEARTBEAT_BODY_BYTES);
+  rejectUnknownFields(fields, HEARTBEAT_FIELDS);
+  const key = requireKey(fields);
   const state = requireString(fields, "state");
-  if (!HEX_64.test(key)) {
-    throw invalid("key must be 64 lowercase hex characters.");
-  }
   if (!STATES.has(state)) {
     throw invalid("state must be online or sleeping.");
   }

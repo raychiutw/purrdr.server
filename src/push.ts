@@ -1,5 +1,5 @@
 import { sha256Hex } from "./identity";
-import { ApiError, invalid, readJson, requireString } from "./http";
+import { ApiError, HEX_64, invalid, readJson, readLimitedJson, rejectUnknownFields, requireKey, requireString } from "./http";
 import { MAX_HOST_NAME_LENGTH, readIcon, readLabel } from "./host-label";
 import { legacyDeviceId, readDeviceIdentity } from "./push-devices";
 import { KIND, LEGACY_DEFAULT_KINDS, readKinds, type KindCode } from "./push-kinds";
@@ -17,7 +17,6 @@ import { enqueuePush, pushQueueEnabled } from "./push-queue";
 ///   多帶任何欄位(例如對話內容)一律拒絕，所以對話內容不會經過後台或 APNs。
 /// - 主機服務以同一組密鑰送事件(有新版、已更新、已退回),只能帶事件與版本;同一事件 24 小時只送一次。
 
-const HEX_64 = /^[0-9a-f]{64}$/;
 const DEVICE_TOKEN = /^[0-9a-f]{64,200}$/;
 const PANE_ID = /^[A-Za-z0-9:_.-]{1,64}$/;
 const ENVIRONMENTS = new Set(["production", "sandbox"]);
@@ -136,20 +135,7 @@ type KeylessPush<T> = T extends unknown ? Omit<T, "key"> : never;
 export type QueuedPushBody = KeylessPush<PushRequest>;
 
 async function readPushRequest(request: Request): Promise<PushRequest> {
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MAX_PUSH_BODY_BYTES) {
-    throw new ApiError(413, "invalid_request", "Request body is too large.");
-  }
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw invalid("Request body must be JSON.");
-  }
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    throw invalid("Request body must be a JSON object.");
-  }
-  const fields = body as Record<string, unknown>;
+  const fields = await readLimitedJson(request, MAX_PUSH_BODY_BYTES);
   if (fields.event === undefined) {
     return fields.status === "usage" ? readUsagePush(fields) : readStatusPush(fields);
   }
@@ -158,16 +144,8 @@ async function readPushRequest(request: Request): Promise<PushRequest> {
 
 /// 兩種推播共用：只接受白名單欄位，並驗證配對密鑰。
 function readPushKey(fields: Record<string, unknown>, allowedFields: Set<string>): string {
-  for (const field of Object.keys(fields)) {
-    if (!allowedFields.has(field)) {
-      throw invalid(`Unknown field: ${field}.`);
-    }
-  }
-  const key = requireString(fields, "key");
-  if (!HEX_64.test(key)) {
-    throw invalid("key must be 64 lowercase hex characters.");
-  }
-  return key;
+  rejectUnknownFields(fields, allowedFields);
+  return requireKey(fields);
 }
 
 function readStatusPush(fields: Record<string, unknown>): StatusPush {
