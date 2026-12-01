@@ -737,16 +737,17 @@ export async function deliverToApns(env: Env, pairing: Pairing, payload: Record<
 }
 
 /// APNs provider token(ES256 JWT):Apple 要求 20～60 分鐘內重用同一個，太常換會被拒(TooManyProviderTokenUpdates)。
-let cachedProviderToken: { keyId: string; token: string; issuedAt: number } | undefined;
-const PROVIDER_TOKEN_LIFETIME_MS = 50 * 60_000;
+/// iat 取整到 45 分，不同 isolate 在同一段簽出的權杖 header 與 payload 相同;ECDSA 簽章本身隨機，由各 isolate 快取。
+let cachedProviderToken: { keyId: string; issuedAt: number; token: string } | undefined;
+const PROVIDER_TOKEN_WINDOW_SECONDS = 45 * 60;
 
 async function providerToken(env: Env): Promise<string> {
-  const now = Date.now();
-  if (cachedProviderToken && cachedProviderToken.keyId === env.APNS_KEY_ID && now - cachedProviderToken.issuedAt < PROVIDER_TOKEN_LIFETIME_MS) {
+  const issuedAt = Math.floor(Date.now() / 1000 / PROVIDER_TOKEN_WINDOW_SECONDS) * PROVIDER_TOKEN_WINDOW_SECONDS;
+  if (cachedProviderToken && cachedProviderToken.keyId === env.APNS_KEY_ID && cachedProviderToken.issuedAt === issuedAt) {
     return cachedProviderToken.token;
   }
   const key = await importPKCS8(env.APNS_PRIVATE_KEY, "ES256");
-  const token = await new SignJWT({}).setProtectedHeader({ alg: "ES256", kid: env.APNS_KEY_ID }).setIssuer(env.APPLE_TEAM_ID).setIssuedAt().sign(key);
-  cachedProviderToken = { keyId: env.APNS_KEY_ID, token, issuedAt: now };
+  const token = await new SignJWT({}).setProtectedHeader({ alg: "ES256", kid: env.APNS_KEY_ID }).setIssuer(env.APPLE_TEAM_ID).setIssuedAt(issuedAt).sign(key);
+  cachedProviderToken = { keyId: env.APNS_KEY_ID, issuedAt, token };
   return token;
 }
