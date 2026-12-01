@@ -10,6 +10,7 @@
     "dev": "wrangler dev"
   },
   "dependencies": {
+    "@noble/curves": "2.4.0",
     "jose": "6.2.15"
   },
   "devDependencies": {

@@ -1,4 +1,5 @@
-import { importPKCS8, SignJWT } from "jose";
+import { p256 } from "@noble/curves/nist.js";
+import { base64url, importPKCS8 } from "jose";
 import { ApiError } from "./http";
 
 /// APNs 傳送(ADR-0004):provider token、送出、拒絕原因;`push.ts` 與 `presence.ts` 共用。
@@ -49,7 +50,7 @@ export async function deliverToApns(env: Env, target: ApnsTarget, payload: Recor
 }
 
 /// APNs provider token(ES256 JWT):Apple 要求 20～60 分鐘內重用同一個，太常換會被拒(TooManyProviderTokenUpdates)。
-/// iat 取整到 45 分，不同 isolate 在同一段簽出的權杖 header 與 payload 相同;ECDSA 簽章本身隨機，由各 isolate 快取。
+/// iat 取整到 45 分，簽章是決定性的(`signProviderToken`),不同 isolate 在同一段得到同一個權杖。
 let cachedProviderToken: { keyId: string; issuedAt: number; token: string } | undefined;
 const PROVIDER_TOKEN_WINDOW_SECONDS = 45 * 60;
 
@@ -58,8 +59,18 @@ async function providerToken(env: Env): Promise<string> {
   if (cachedProviderToken && cachedProviderToken.keyId === env.APNS_KEY_ID && cachedProviderToken.issuedAt === issuedAt) {
     return cachedProviderToken.token;
   }
-  const key = await importPKCS8(env.APNS_PRIVATE_KEY, "ES256");
-  const token = await new SignJWT({}).setProtectedHeader({ alg: "ES256", kid: env.APNS_KEY_ID }).setIssuer(env.APPLE_TEAM_ID).setIssuedAt(issuedAt).sign(key);
+  const token = await signProviderToken(env, issuedAt);
   cachedProviderToken = { keyId: env.APNS_KEY_ID, issuedAt, token };
   return token;
+}
+
+/// 簽一個 provider token(不經快取);用 RFC 6979 決定性 ECDSA,同一段簽出的位元組相同。
+export async function signProviderToken(env: Env, issuedAt: number): Promise<string> {
+  const privateKey = await importPKCS8(env.APNS_PRIVATE_KEY, "ES256", { extractable: true });
+  const { d } = (await crypto.subtle.exportKey("jwk", privateKey)) as JsonWebKey;
+  const header = base64url.encode(JSON.stringify({ alg: "ES256", kid: env.APNS_KEY_ID }));
+  const claims = base64url.encode(JSON.stringify({ iss: env.APPLE_TEAM_ID, iat: issuedAt }));
+  const signingInput = `${header}.${claims}`;
+  const signature = p256.sign(new TextEncoder().encode(signingInput), base64url.decode(d!));
+  return `${signingInput}.${base64url.encode(signature)}`;
 }
