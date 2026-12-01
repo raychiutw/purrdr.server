@@ -7,6 +7,7 @@ import { deliverToApns, subtitleOf } from "./apns";
 import { dailyLimit, hasReachedDailyLimit, nextUtcMidnight, utcDay } from "./daily-limit";
 import { acceptsKind, pairingKeyHash, pairingRevoked, requirePairing, type Pairing } from "./pairing";
 import { deliverWithDailyLimit } from "./push-delivery";
+import { presencePayload, type PresenceKind } from "./presence";
 import { enqueuePush, pushQueueEnabled } from "./push-queue";
 
 /// 推播(#29、ADR-0004、ADR-0007)。
@@ -132,7 +133,9 @@ type UsagePush = { kind: "usage"; key: string; agent: string; threshold: number;
 type PushRequest = StatusPush | HostServicePush | TestPush | UsagePush;
 /// 排進佇列的推播:去掉配對密鑰原文(佇列只帶雜湊)。
 type KeylessPush<T> = T extends unknown ? Omit<T, "key"> : never;
-export type QueuedPushBody = KeylessPush<PushRequest>;
+/// 主機離線或恢復(排程與心跳觸發,不是 HTTP 請求):只在佇列開啟時入佇列。
+type PresencePush = { kind: "presence"; event: PresenceKind };
+export type QueuedPushBody = KeylessPush<PushRequest> | PresencePush;
 
 /// 請求內容與選填的到期時間(Unix 秒;到期不屬於通知內容,不進佇列的 `push`)。
 type ParsedPush = { push: PushRequest; expiresAtSeconds: number | null };
@@ -361,7 +364,10 @@ function dailyLimitReached(now: number): ApiError {
 }
 
 /// 這則推播對應的種類代號。
-export function kindOf(push: KeylessPush<StatusPush | HostServicePush | UsagePush>): KindCode {
+export function kindOf(push: KeylessPush<StatusPush | HostServicePush | UsagePush> | PresencePush): KindCode {
+  if (push.kind === "presence") {
+    return push.event;
+  }
   return push.kind === "host_service" ? KIND.hostService : push.kind === "usage" ? KIND.usageAlert : push.status;
 }
 
@@ -557,6 +563,9 @@ export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostNam
   }
   if (push.kind === "test") {
     return testPayload(push, keyHash);
+  }
+  if (push.kind === "presence") {
+    return presencePayload(push.event, keyHash, hostName);
   }
   if (push.kind === "usage") {
     return usagePayload(push, keyHash, hostName);
