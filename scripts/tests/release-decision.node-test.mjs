@@ -6,6 +6,15 @@ import { test } from "node:test";
 
 const script = fileURLToPath(new URL("../release-decision.sh", import.meta.url));
 
+// release.yml 直接執行這兩支腳本,不經 bash;少了執行權限會以 Permission denied 失敗(exit 126)。
+// 看 git 記錄的模式,不看本機檔案系統(Windows 沒有執行權限)。
+for (const name of ["release-decision.sh", "package-version.sh"]) {
+  test(`${name} 在 git 裡有執行權限`, () => {
+    const result = spawnSync("git", ["ls-files", "--stage", "--", name], { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
+    assert.match(result.stdout, /^100755 /);
+  });
+}
+
 function decide(event, ref, current, previous) {
   const result = spawnSync("bash", [script, event, ref, current, previous], { encoding: "utf8" });
   return { status: result.status, stdout: result.stdout.trim().split(/\r?\n/).filter(Boolean), stderr: result.stderr };
