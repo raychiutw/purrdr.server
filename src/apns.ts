@@ -25,15 +25,19 @@ export async function apnsReason(response: Response): Promise<string> {
   }
 }
 
-export async function deliverToApns(env: Env, target: ApnsTarget, payload: Record<string, unknown>): Promise<Response> {
+/// 送 Live Activity 更新(#54):`apns-push-type: liveactivity`、topic 加 `.push-type.liveactivity`、優先權 5(10 會耗掉每小時額度)。
+export type ApnsOptions = { pushType: "liveactivity"; priority: "5" | "10" };
+
+export async function deliverToApns(env: Env, target: ApnsTarget, payload: Record<string, unknown>, options?: ApnsOptions): Promise<Response> {
+  const liveActivity = options?.pushType === "liveactivity";
   try {
     return await fetch(`${APNS_ORIGINS[target.environment]}/3/device/${target.device_token}`, {
       method: "POST",
       headers: {
         authorization: `bearer ${await providerToken(env)}`,
-        "apns-topic": env.APPLE_CLIENT_ID,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
+        "apns-topic": liveActivity ? `${env.APPLE_CLIENT_ID}.push-type.liveactivity` : env.APPLE_CLIENT_ID,
+        "apns-push-type": liveActivity ? "liveactivity" : "alert",
+        "apns-priority": options?.priority ?? "10",
         "apns-expiration": String(Math.floor(Date.now() / 1000) + 3600),
         "content-type": "application/json",
       },
