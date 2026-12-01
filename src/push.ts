@@ -7,6 +7,7 @@ import { deliverToApns, subtitleOf } from "./apns";
 import { nextUtcMidnight } from "./daily-limit";
 import { acceptsKind, pairingKeyHash, pairingRevoked, requirePairing, type Pairing } from "./pairing";
 import { deliverWithDailyLimit } from "./push-delivery";
+import { enqueuePush, pushQueueEnabled } from "./push-queue";
 
 /// 推播(#29、ADR-0004、ADR-0007)。
 ///
@@ -130,6 +131,9 @@ type TestPush = { kind: "test"; key: string; hostName: string | null };
 /// 方案用量跨過門檻(#42):去重鍵 (會員, agent, resetsAt, threshold)。
 type UsagePush = { kind: "usage"; key: string; agent: string; threshold: number; resetsAt: number; group: string | null };
 type PushRequest = StatusPush | HostServicePush | TestPush | UsagePush;
+/// 排進佇列的推播:去掉配對密鑰原文(佇列只帶雜湊)。
+type KeylessPush<T> = T extends unknown ? Omit<T, "key"> : never;
+export type QueuedPushBody = KeylessPush<PushRequest>;
 
 async function readPushRequest(request: Request): Promise<PushRequest> {
   const text = await request.text();
@@ -298,6 +302,15 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
       outgoing = { ...push, longWork: true };
     }
   }
+  if (pushQueueEnabled(env)) {
+    // 入佇列:速率限制照舊在這裡擋;去重、每日上限與送出都由消費端做,失敗才會自動補送。
+    if (await exceedsRateLimit(env, keyHash, now)) {
+      throw new ApiError(429, "rate_limited", "Too many notifications. Try again in a minute.");
+    }
+    const { key: _key, ...queuedBody } = outgoing;
+    await enqueuePush(env, keyHash, queuedBody, now);
+    return true;
+  }
   const reservation = await reserveDedup(env, push, keyHash, pairing.member_id, now);
   if (reservation === null) {
     return false;
@@ -335,7 +348,7 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
 }
 
 /// 這則推播對應的種類代號。
-function kindOf(push: StatusPush | HostServicePush | UsagePush): KindCode {
+export function kindOf(push: KeylessPush<StatusPush | HostServicePush | UsagePush>): KindCode {
   return push.kind === "host_service" ? KIND.hostService : push.kind === "usage" ? KIND.usageAlert : push.status;
 }
 
@@ -350,7 +363,7 @@ async function claimLimitNotice(env: Env, keyHash: string, day: string): Promise
 }
 
 /// 「今日已達上限」:照這組配對的種類開關決定送不送(關著不登記),開著而且今天還沒通知過才送;不計入每日則數。
-async function noticeDailyLimit(env: Env, pairing: Pairing, keyHash: string, limit: number, day: string): Promise<void> {
+export async function noticeDailyLimit(env: Env, pairing: Pairing, keyHash: string, limit: number, day: string): Promise<void> {
   if ((await acceptsKind(env, pairing, KIND.dailyLimitReached)) && (await claimLimitNotice(env, keyHash, day))) {
     await sendLimitNotice(env, pairing, keyHash, limit);
   }
@@ -384,12 +397,12 @@ function limitNoticePayload(keyHash: string, limit: number, hostName: string | n
 }
 
 /// 去重登記:成功預留的推播在失敗時以 `release` 還回,重送才不會被當成送過。
-type Reservation = { release: () => Promise<void> };
+export type Reservation = { release: () => Promise<void> };
 const NO_DEDUP: Reservation = { release: async () => {} };
 
 /// 依推播種類登記去重(用量通知以會員為單位、主機服務事件與佇列暫停以配對為單位);重複時回 null,不需要去重的種類回空登記。
 /// 每個登記都是一個 INSERT／UPSERT 完成,同時到的重複請求只有一個拿得到。
-async function reserveDedup(env: Env, push: PushRequest, keyHash: string, memberId: string, now: number): Promise<Reservation | null> {
+export async function reserveDedup(env: Env, push: QueuedPushBody, keyHash: string, memberId: string, now: number): Promise<Reservation | null> {
   if (push.kind === "usage") {
     return reserveUsageAlert(env, memberId, push, now);
   }
@@ -403,7 +416,7 @@ async function reserveDedup(env: Env, push: PushRequest, keyHash: string, member
 }
 
 /// 主機服務事件:24 小時內送過同一組 event＋version 時回 null。
-async function reserveHostServiceEvent(env: Env, keyHash: string, memberId: string, push: HostServicePush, now: number): Promise<Reservation | null> {
+async function reserveHostServiceEvent(env: Env, keyHash: string, memberId: string, push: KeylessPush<HostServicePush>, now: number): Promise<Reservation | null> {
   // 去重主鍵的 version:欄位 NOT NULL,沒帶版本存空字串。
   const version = push.version ?? "";
   const claimed = await env.DB.prepare(
@@ -425,7 +438,7 @@ async function reserveHostServiceEvent(env: Env, keyHash: string, memberId: stri
 }
 
 /// 用量通知:同一會員同一 agent、(群組)、週期、門檻送過時回 null(多組配對也只送一次);帶群組的記在 usage_alert_group_events。
-async function reserveUsageAlert(env: Env, memberId: string, push: UsagePush, now: number): Promise<Reservation | null> {
+async function reserveUsageAlert(env: Env, memberId: string, push: KeylessPush<UsagePush>, now: number): Promise<Reservation | null> {
   if (push.group !== null) {
     return reserveGroupedUsageAlert(env, memberId, push, push.group, now);
   }
@@ -447,7 +460,7 @@ async function reserveUsageAlert(env: Env, memberId: string, push: UsagePush, no
   };
 }
 
-async function reserveGroupedUsageAlert(env: Env, memberId: string, push: UsagePush, group: string, now: number): Promise<Reservation | null> {
+async function reserveGroupedUsageAlert(env: Env, memberId: string, push: KeylessPush<UsagePush>, group: string, now: number): Promise<Reservation | null> {
   const claimed = await env.DB.prepare(
     `INSERT INTO usage_alert_group_events (member_id, agent, model_group, resets_at, threshold, sent_at) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (member_id, agent, model_group, resets_at, threshold) DO NOTHING RETURNING member_id`,
@@ -501,7 +514,7 @@ const STATUS_ALERTS: Record<PushStatus, { locKey: string; fallbackLocKey?: strin
 
 /// APNs payload 由後台組：標題是 workspace 名稱，內文依狀態固定。
 /// 根層的 `pairing`(配對密鑰雜湊)與 `pane` 給 app 點通知時找主機與 Agent。
-export async function apnsPayload(push: PushRequest, keyHash: string, hostName: string | null = null): Promise<Record<string, unknown>> {
+export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostName: string | null = null): Promise<Record<string, unknown>> {
   if (push.kind === "host_service") {
     return hostServicePayload(push, keyHash, hostName);
   }
@@ -538,7 +551,7 @@ export async function apnsPayload(push: PushRequest, keyHash: string, hostName: 
 
 /// 測試通知:像真正的「需要你」(同樣 active、出聲),但標題與內文都說明是測試;文字由 app 的字串表以 `loc-key` 翻譯。
 /// 有主機名稱時標題帶入(`title-loc-args`),沒有就用「Purrdr」。不帶 category、pane、version;點擊只開 app。
-function testPayload(push: TestPush, keyHash: string): Record<string, unknown> {
+function testPayload(push: KeylessPush<TestPush>, keyHash: string): Record<string, unknown> {
   const title =
     push.hostName === null
       ? { "title-loc-key": "Test: Purrdr needs you" }
@@ -557,7 +570,7 @@ function testPayload(push: TestPush, keyHash: string): Record<string, unknown> {
 
 /// 方案用量通知:標題固定「Plan usage」,內文以 `loc-args` 帶 agent 顯示名與門檻百分比(內文裡的 %% 是字面的 %)。
 /// 根層帶 `agent`、`threshold`,點擊開 app 的方案用量頁;不帶 category、pane、workspace。
-function usagePayload(push: UsagePush, keyHash: string, hostName: string | null): Record<string, unknown> {
+function usagePayload(push: KeylessPush<UsagePush>, keyHash: string, hostName: string | null): Record<string, unknown> {
   return {
     aps: {
       alert: {
@@ -586,7 +599,7 @@ const HOST_SERVICE_ALERTS: Record<HostServiceEvent, { locKey: string; withVersio
 };
 
 /// 主機服務事件：標題固定「Host service」(不帶主機名稱或對話),passive 不出聲打斷。
-function hostServicePayload(push: HostServicePush, keyHash: string, hostName: string | null): Record<string, unknown> {
+function hostServicePayload(push: KeylessPush<HostServicePush>, keyHash: string, hostName: string | null): Record<string, unknown> {
   const alert = HOST_SERVICE_ALERTS[push.event];
   return {
     aps: {

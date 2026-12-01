@@ -16,6 +16,7 @@ import { syncHosts } from "./host-sync";
 import { mergeMembers, mergeSummary } from "./merge";
 import { detectOfflineHosts, receiveHeartbeat } from "./presence";
 import { registerPairing, revokePairing, sendPush } from "./push";
+import { consumePushBatch } from "./push-consumer";
 import { listKinds } from "./push-kinds";
 import { listDevices, listPairings, renameDevice, revokeDevice, updatePairing } from "./push-devices";
 import { handleGooglePlayNotification, submitGooglePlayPurchase } from "./google-play";
@@ -49,6 +50,10 @@ export default {
   /// Cron Trigger(每 5 分鐘,見 wrangler.jsonc):判定主機離線(#43)。
   async scheduled(_controller, env, _ctx): Promise<void> {
     await detectOfflineHosts(env);
+  },
+  /// 推播佇列的消費端(#52):送 APNs、重試、死信;佇列由 `PUSH_QUEUE_ENABLED` 開關決定有沒有流量。
+  async queue(batch, env, _ctx): Promise<void> {
+    await consumePushBatch(env, batch);
   },
 } satisfies ExportedHandler<Env>;
 
