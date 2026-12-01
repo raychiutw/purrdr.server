@@ -23,8 +23,10 @@ const ENVIRONMENTS = new Set(["production", "sandbox"]);
 /// 外掛可以送的欄位;其他一律拒絕。
 const PUSH_FIELDS = new Set(["key", "workspace", "status", "pane", "tab", "workSeconds"]);
 /// 方案用量通知(#42)可以送的欄位:不帶 workspace、pane、tab。
-const USAGE_PUSH_FIELDS = new Set(["key", "status", "agent", "threshold", "resetsAt"]);
-const USAGE_AGENTS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+const USAGE_PUSH_FIELDS = new Set(["key", "status", "agent", "threshold", "resetsAt", "group"]);
+const USAGE_AGENTS: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
+/// 選填的模型群組(去重用):1 到 32 個英數、底線、點或連字號。
+const USAGE_GROUP = /^[A-Za-z0-9_.-]{1,32}$/;
 const USAGE_THRESHOLDS = new Set([80, 95]);
 /// resetsAt 是 Unix 秒;上限擋掉誤送毫秒(約西元 2100 年)。
 const MAX_RESETS_AT = 4_102_444_800;
@@ -126,7 +128,7 @@ type HostServicePush = { kind: "host_service"; key: string; event: HostServiceEv
 /// 使用者在 app 帳號頁按「傳送測試通知」:不是配對的推播種類，不受偏好、去重影響。
 type TestPush = { kind: "test"; key: string; hostName: string | null };
 /// 方案用量跨過門檻(#42):去重鍵 (會員, agent, resetsAt, threshold)。
-type UsagePush = { kind: "usage"; key: string; agent: string; threshold: number; resetsAt: number };
+type UsagePush = { kind: "usage"; key: string; agent: string; threshold: number; resetsAt: number; group: string | null };
 type PushRequest = StatusPush | HostServicePush | TestPush | UsagePush;
 
 async function readPushRequest(request: Request): Promise<PushRequest> {
@@ -201,7 +203,7 @@ function readUsagePush(fields: Record<string, unknown>): UsagePush {
   const threshold = fields.threshold;
   const resetsAt = fields.resetsAt;
   if (typeof agent !== "string" || !Object.hasOwn(USAGE_AGENTS, agent)) {
-    throw invalid("agent must be claude or codex.");
+    throw invalid("agent must be claude, codex or agy.");
   }
   if (typeof threshold !== "number" || !USAGE_THRESHOLDS.has(threshold)) {
     throw invalid("threshold must be 80 or 95.");
@@ -209,7 +211,11 @@ function readUsagePush(fields: Record<string, unknown>): UsagePush {
   if (typeof resetsAt !== "number" || !Number.isSafeInteger(resetsAt) || resetsAt <= 0 || resetsAt > MAX_RESETS_AT) {
     throw invalid("resetsAt must be a Unix timestamp in seconds.");
   }
-  return { kind: "usage", key, agent, threshold, resetsAt };
+  const group = fields.group === undefined ? null : fields.group;
+  if (group !== null && (typeof group !== "string" || !USAGE_GROUP.test(group))) {
+    throw invalid("group must be 1 to 32 letters, digits, underscores, dots or hyphens.");
+  }
+  return { kind: "usage", key, agent, threshold, resetsAt, group };
 }
 
 function readTestPush(fields: Record<string, unknown>): TestPush {
@@ -418,8 +424,11 @@ async function reserveHostServiceEvent(env: Env, keyHash: string, memberId: stri
   };
 }
 
-/// 用量通知:同一會員同一 agent、週期、門檻送過時回 null(多組配對也只送一次)。
+/// 用量通知:同一會員同一 agent、(群組)、週期、門檻送過時回 null(多組配對也只送一次);帶群組的記在 usage_alert_group_events。
 async function reserveUsageAlert(env: Env, memberId: string, push: UsagePush, now: number): Promise<Reservation | null> {
+  if (push.group !== null) {
+    return reserveGroupedUsageAlert(env, memberId, push, push.group, now);
+  }
   const claimed = await env.DB.prepare(
     `INSERT INTO usage_alert_events (member_id, agent, resets_at, threshold, sent_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (member_id, agent, resets_at, threshold) DO NOTHING RETURNING member_id`,
@@ -433,6 +442,25 @@ async function reserveUsageAlert(env: Env, memberId: string, push: UsagePush, no
     release: async () => {
       await env.DB.prepare("DELETE FROM usage_alert_events WHERE member_id = ? AND agent = ? AND resets_at = ? AND threshold = ?")
         .bind(memberId, push.agent, push.resetsAt, push.threshold)
+        .run();
+    },
+  };
+}
+
+async function reserveGroupedUsageAlert(env: Env, memberId: string, push: UsagePush, group: string, now: number): Promise<Reservation | null> {
+  const claimed = await env.DB.prepare(
+    `INSERT INTO usage_alert_group_events (member_id, agent, model_group, resets_at, threshold, sent_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (member_id, agent, model_group, resets_at, threshold) DO NOTHING RETURNING member_id`,
+  )
+    .bind(memberId, push.agent, group, push.resetsAt, push.threshold, now)
+    .first();
+  if (claimed === null) {
+    return null;
+  }
+  return {
+    release: async () => {
+      await env.DB.prepare("DELETE FROM usage_alert_group_events WHERE member_id = ? AND agent = ? AND model_group = ? AND resets_at = ? AND threshold = ?")
+        .bind(memberId, push.agent, group, push.resetsAt, push.threshold)
         .run();
     },
   };
@@ -546,6 +574,7 @@ function usagePayload(push: UsagePush, keyHash: string, hostName: string | null)
     event: KIND.usageAlert,
     agent: push.agent,
     threshold: push.threshold,
+    ...(push.group === null ? {} : { group: push.group }),
   };
 }
 
