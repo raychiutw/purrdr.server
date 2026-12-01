@@ -30,6 +30,15 @@ export async function pushUsageView(env: Env, memberId: string): Promise<PushUsa
   return { limit, sent: usage?.sent ?? 0, resetsAt: new Date(nextUtcMidnight(now)).toISOString() };
 }
 
+/// 唯讀:今天已用滿上限(之後預留會失敗)。
+export async function hasReachedDailyLimit(env: Env, memberId: string, now: number): Promise<boolean> {
+  const [limit, usage] = await Promise.all([
+    dailyLimit(env, memberId),
+    env.DB.prepare("SELECT sent FROM push_daily_usage WHERE member_id = ? AND day = ?").bind(memberId, utcDay(now)).first<{ sent: number }>(),
+  ]);
+  return (usage?.sent ?? 0) >= limit;
+}
+
 /// 預留今天的一則:一個 UPSERT 完成,未滿上限才加一,同時到的請求不會互相蓋掉。回傳預留後今天的則數;已滿回 null。
 export async function reserveDailyPush(env: Env, memberId: string, day: string, limit: number): Promise<number | null> {
   const reserved = await env.DB.prepare(
