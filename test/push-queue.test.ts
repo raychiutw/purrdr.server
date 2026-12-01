@@ -332,6 +332,7 @@ describe("排隊中的狀態改變", () => {
 
     expect(outcome).toEqual({ acked: true, retried: null });
     expect(await count("push_pairings")).toBe(0);
+    expect(await count("push_delivery_failures")).toBe(0);
     expect(await sentToday(me.accessToken)).toBe(0);
   });
 
