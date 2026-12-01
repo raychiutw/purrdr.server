@@ -1,9 +1,12 @@
-import { importPKCS8, SignJWT } from "jose";
 import { sha256Hex } from "./identity";
-import { ApiError, readJson, requireString } from "./http";
-import { readIcon, readLabel, MAX_HOST_NAME_LENGTH as MAX_PAIRING_NAME_LENGTH } from "./host-label";
+import { ApiError, invalid, readJson, requireString } from "./http";
+import { MAX_HOST_NAME_LENGTH, readIcon, readLabel } from "./host-label";
 import { legacyDeviceId, readDeviceIdentity } from "./push-devices";
-import { activeKindCodes, LEGACY_DEFAULT_KINDS, readKinds, storedKinds } from "./push-kinds";
+import { KIND, LEGACY_DEFAULT_KINDS, readKinds, type KindCode } from "./push-kinds";
+import { deliverToApns, subtitleOf } from "./apns";
+import { nextUtcMidnight } from "./daily-limit";
+import { acceptsKind, pairingKeyHash, pairingRevoked, requirePairing, type Pairing } from "./pairing";
+import { deliverWithDailyLimit } from "./push-delivery";
 
 /// 推播(#29、ADR-0004、ADR-0007)。
 ///
@@ -29,7 +32,6 @@ const MAX_RESETS_AT = 4_102_444_800;
 const HOST_SERVICE_PUSH_FIELDS = new Set(["key", "event", "version"]);
 /// 測試通知(#19):配對密鑰、事件名與選填的主機名稱，不收 version、pane 等任何其他欄位。
 const TEST_PUSH_FIELDS = new Set(["key", "event", "host_name"]);
-const MAX_HOST_NAME_LENGTH = 64;
 const MAX_TAB_LENGTH = 100;
 /// 「長時間工作完成」的門檻(秒):固定寫在後台,使用者不能調(#40)。
 const LONG_WORK_SECONDS = 600;
@@ -46,37 +48,6 @@ const HOST_SERVICE_DEDUP_MS = 24 * 60 * 60_000;
 /// 佇列暫停:同一組密鑰＋pane 多久內只送一次。主機端本來就承諾同一次暫停只送一次,這裡只擋重試與重複請求;
 /// 60 秒只用來擋重送與重試;「恢復後再暫停」(host 契約:會再送)通常相隔更久,會再收到。
 const QUEUE_PAUSED_DEDUP_MS = 60_000;
-/// 每個會員每個 UTC 日預設最多幾則推播;`members.daily_push_limit` 有值時以它為準(#36)。
-export const DEFAULT_DAILY_PUSH_LIMIT = 100;
-const DAY_MS = 24 * 60 * 60_000;
-
-const APNS_ORIGINS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" } as const;
-/// APNs 表示「這個 token 不能再用」的回應：刪掉配對，讓外掛與 app 知道要重新配對。
-export const DEAD_TOKEN_REASONS = new Set(["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"]);
-
-export type Pairing = {
-  member_id: string;
-  device_token: string;
-  environment: keyof typeof APNS_ORIGINS;
-  kinds: string;
-  host_name: string | null;
-  limit_notified_day: string | null;
-};
-
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}
-
-/// 配對密鑰(64 位小寫 hex = 32 bytes)的雜湊：那 32 bytes 的 SHA-256,小寫 hex。
-export async function pairingKeyHash(key: string): Promise<string> {
-  const bytes = new Uint8Array(key.length / 2);
-  for (let index = 0; index < bytes.length; index += 1) {
-    bytes[index] = parseInt(key.slice(index * 2, index * 2 + 2), 16);
-  }
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 // MARK: - 推播配對(app)
 
 /// POST /v1/members/me/push-pairings:註冊或更新(APNs token 輪替)一組推播配對。
@@ -100,7 +71,7 @@ export async function registerPairing(env: Env, memberId: string, request: Reque
   }
   const device = readDeviceIdentity(body);
   const kinds = body.kinds === undefined || body.kinds === null ? null : await readKinds(env, body.kinds, { skipDisabled: true });
-  const hostName = readLabel(body.name, "name", MAX_PAIRING_NAME_LENGTH) ?? null;
+  const hostName = readLabel(body.name, "name", MAX_HOST_NAME_LENGTH) ?? null;
   const icon = readIcon(body.icon) ?? null;
 
   const existing = await env.DB.prepare("SELECT member_id, device_id FROM push_pairings WHERE key_hash = ?")
@@ -148,7 +119,7 @@ export async function revokePairing(env: Env, memberId: string, keyHash: string)
 
 // MARK: - 送推播(主機外掛)
 
-type PushStatus = "blocked" | "done" | "stuck" | "reminder" | "queue_paused";
+type PushStatus = typeof KIND.blocked | typeof KIND.done | typeof KIND.stuck | typeof KIND.reminder | typeof KIND.queuePaused;
 type HostServiceEvent = "host_service_update_available" | "host_service_updated" | "host_service_update_rolled_back";
 type StatusPush = { kind: "status"; key: string; workspace: string; status: PushStatus; pane: string | null; tab: string | null; workSeconds: number | null; longWork?: boolean };
 type HostServicePush = { kind: "host_service"; key: string; event: HostServiceEvent; version: string | null };
@@ -207,7 +178,7 @@ function readStatusPush(fields: Record<string, unknown>): StatusPush {
   if (pane !== null && (typeof pane !== "string" || !PANE_ID.test(pane))) {
     throw invalid("pane must be a herdr pane id.");
   }
-  if (status === "queue_paused" && pane === null) {
+  if (status === KIND.queuePaused && pane === null) {
     throw invalid("pane is required for queue_paused.");
   }
   return { kind: "status", key, workspace, status, pane, tab: readOptionalLabel(fields.tab, "tab", MAX_TAB_LENGTH), workSeconds: readWorkSeconds(fields.workSeconds) };
@@ -286,28 +257,6 @@ function isHostServiceEvent(value: string): value is HostServiceEvent {
   return Object.hasOwn(HOST_SERVICE_ALERTS, value);
 }
 
-export async function findPairing(env: Env, keyHash: string): Promise<Pairing | null> {
-  return env.DB.prepare(
-    `SELECT p.member_id, d.push_token AS device_token, d.push_environment AS environment, p.kinds, p.host_name, p.limit_notified_day
-     FROM push_pairings p JOIN devices d ON d.id = p.device_id WHERE p.key_hash = ?`,
-  )
-    .bind(keyHash)
-    .first<Pairing>();
-}
-
-/// 找配對;找不到時比照 /v1/push:撤銷過的回一次 410(外掛收到後會清掉本機配對),其餘 404。
-export async function requirePairing(env: Env, keyHash: string): Promise<Pairing> {
-  const pairing = await findPairing(env, keyHash);
-  if (pairing !== null) {
-    return pairing;
-  }
-  const revoked = await env.DB.prepare("DELETE FROM revoked_push_pairings WHERE key_hash = ? RETURNING key_hash").bind(keyHash).first();
-  if (revoked !== null) {
-    throw pairingRevoked();
-  }
-  throw new ApiError(404, "pairing_not_found", "This pairing isn't registered. Turn notifications on again in Purrdr.");
-}
-
 /// 計入速率限制，回傳是否超過(固定一分鐘的視窗，一個 UPDATE 完成，避免同時的請求互相蓋掉計數)。
 async function exceedsRateLimit(env: Env, keyHash: string, now: number): Promise<boolean> {
   const counted = await env.DB.prepare(
@@ -333,153 +282,55 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
   // 測試通知是使用者剛按下去的，不看種類偏好。
   let outgoing: PushRequest = push;
   if (push.kind !== "test") {
-    const kind = push.kind === "host_service" ? "host_service" : push.kind === "usage" ? "usage_alert" : push.status;
+    const kind = kindOf(push);
     if (!(await acceptsKind(env, pairing, kind))) {
       // 「完成」沒開,但工作超過門檻而且開了「長時間工作完成」:改送那一則(「完成」開著時照常送「完成」,不重複)。
-      const isLongWork = push.kind === "status" && kind === "done" && (push.workSeconds ?? 0) >= LONG_WORK_SECONDS;
-      if (!isLongWork || !(await acceptsKind(env, pairing, "long_work_done"))) {
+      const isLongWork = push.kind === "status" && kind === KIND.done && (push.workSeconds ?? 0) >= LONG_WORK_SECONDS;
+      if (!isLongWork || !(await acceptsKind(env, pairing, KIND.longWorkDone))) {
         return false;
       }
       outgoing = { ...push, longWork: true };
     }
   }
-  const usageAlert = push.kind === "usage" ? push : null;
-  // 用量通知以會員為單位去重:同一週期同一門檻只送一次(多組配對也只送一次)。
-  if (usageAlert !== null && !(await claimUsageAlert(env, pairing.member_id, usageAlert, now))) {
+  const reservation = await reserveDedup(env, push, keyHash, pairing.member_id, now);
+  if (reservation === null) {
     return false;
   }
-  const hostEvent = push.kind === "host_service" ? push : null;
-  if (hostEvent !== null && !(await claimHostServiceEvent(env, keyHash, pairing.member_id, hostEvent, now))) {
-    return false;
-  }
-  const pausedPush = push.kind === "status" && push.status === "queue_paused" ? push : null;
-  if (pausedPush !== null && !(await claimQueuePaused(env, keyHash, pairing.member_id, pausedPush.pane ?? "", now))) {
-    return false;
-  }
-  // 只有真的要送 APNs 的才計入，偏好或去重擋下的不會擠掉「需要你」。
-  if (await exceedsRateLimit(env, keyHash, now)) {
-    if (pausedPush !== null) {
-      await releaseQueuePaused(env, keyHash, pausedPush.pane ?? "");
-    }
-    if (hostEvent !== null) {
-      await releaseHostServiceEvent(env, keyHash, hostEvent);
-    }
-    if (usageAlert !== null) {
-      await releaseUsageAlert(env, pairing.member_id, usageAlert);
-    }
-    throw new ApiError(429, "rate_limited", "Too many notifications. Try again in a minute.");
-  }
-
-  // 每日上限:先原子地預留一則(同時到的請求不會超過上限),APNs 沒收下再還回去,所以只算真的送到的。
-  const limit = await dailyLimit(env, pairing.member_id);
-  const day = utcDay(now);
-  const reservedCount = await reserveDailyPush(env, pairing.member_id, day, limit);
-  if (reservedCount === null) {
-    if (hostEvent !== null) {
-      await releaseHostServiceEvent(env, keyHash, hostEvent);
-    }
-    if (usageAlert !== null) {
-      await releaseUsageAlert(env, pairing.member_id, usageAlert);
-    }
-    if (pausedPush !== null) {
-      await releaseQueuePaused(env, keyHash, pausedPush.pane ?? "");
-    }
-    // 這組配對今天還沒通知過、而且開著「今日已達上限」時,補送一則(每組配對各自登記,別組配對到上限那一刻沒收到的,下次被擋時補收)。
-    await noticeDailyLimit(env, pairing, keyHash, limit, day);
-    throw new ApiError(429, "daily_limit_reached", "Today's notification limit is reached. Try again after 00:00 UTC.", {
-      "retry-after": `${Math.ceil((nextUtcMidnight(now) - now) / 1000)}`,
-    });
-  }
-
-  let response: Response;
+  // 預留之後任何失敗都以例外結束,只在這裡統一還回去,重送才不會被當成送過。
   try {
-    response = await deliverToApns(env, pairing, await apnsPayload(outgoing, keyHash, pairing.host_name));
+    // 只有真的要送 APNs 的才計入，偏好或去重擋下的不會擠掉「需要你」。
+    if (await exceedsRateLimit(env, keyHash, now)) {
+      throw new ApiError(429, "rate_limited", "Too many notifications. Try again in a minute.");
+    }
+    const delivery = await deliverWithDailyLimit(env, pairing, keyHash, await apnsPayload(outgoing, keyHash, pairing.host_name), now);
+    switch (delivery.outcome) {
+      case "sent":
+        // 剛好是第 N 則:接著送一則「今日已達上限」通知(不計數、同一天只送一次)。
+        if (delivery.reservedCount === delivery.limit) {
+          await noticeDailyLimit(env, pairing, keyHash, delivery.limit, delivery.day);
+        }
+        return true;
+      case "limit_reached":
+        // 這組配對今天還沒通知過、而且開著「今日已達上限」時,補送一則(每組配對各自登記,別組配對到上限那一刻沒收到的,下次被擋時補收)。
+        await noticeDailyLimit(env, pairing, keyHash, delivery.limit, delivery.day);
+        throw new ApiError(429, "daily_limit_reached", "Today's notification limit is reached. Try again after 00:00 UTC.", {
+          "retry-after": `${Math.ceil((nextUtcMidnight(now) - now) / 1000)}`,
+        });
+      case "refused":
+        if (delivery.tokenDead) {
+          throw pairingRevoked();
+        }
+        throw new ApiError(502, "apns_failed", `Apple Push Notification service refused the notification (${delivery.reason || delivery.status}).`);
+    }
   } catch (error) {
-    // 連不上 APNs:預留與主機服務事件的去重登記都還回去,重送才不會被當成送過。
-    await releaseDailyPush(env, pairing.member_id, day);
-    if (hostEvent !== null) {
-      await releaseHostServiceEvent(env, keyHash, hostEvent);
-    }
-    if (usageAlert !== null) {
-      await releaseUsageAlert(env, pairing.member_id, usageAlert);
-    }
-    if (pausedPush !== null) {
-      await releaseQueuePaused(env, keyHash, pausedPush.pane ?? "");
-    }
+    await reservation.release();
     throw error;
   }
-  if (response.ok) {
-    // 剛好是第 N 則:接著送一則「今日已達上限」通知(不計數、同一天只送一次)。
-    if (reservedCount === limit) {
-      await noticeDailyLimit(env, pairing, keyHash, limit, day);
-    }
-    return true;
-  }
-  await releaseDailyPush(env, pairing.member_id, day);
-  // 沒送到就不算送過，主機服務重送時可以再試。
-  if (hostEvent !== null) {
-    await releaseHostServiceEvent(env, keyHash, hostEvent);
-  }
-  if (usageAlert !== null) {
-    await releaseUsageAlert(env, pairing.member_id, usageAlert);
-  }
-  if (pausedPush !== null) {
-    await releaseQueuePaused(env, keyHash, pausedPush.pane ?? "");
-  }
-  const reason = await apnsReason(response);
-  if (response.status === 410 || DEAD_TOKEN_REASONS.has(reason)) {
-    await env.DB.prepare("DELETE FROM push_pairings WHERE key_hash = ?").bind(keyHash).run();
-    throw pairingRevoked();
-  }
-  throw new ApiError(502, "apns_failed", `Apple Push Notification service refused the notification (${reason || response.status}).`);
 }
 
-export function utcDay(now: number): string {
-  return new Date(now).toISOString().slice(0, 10);
-}
-
-/// 下一個 UTC 0:00(Unix epoch 毫秒)。
-export function nextUtcMidnight(now: number): number {
-  return Math.floor(now / DAY_MS) * DAY_MS + DAY_MS;
-}
-
-/// 這個會員每個 UTC 日最多幾則:會員欄位有值用它,NULL 用預設。
-export async function dailyLimit(env: Env, memberId: string): Promise<number> {
-  const row = await env.DB.prepare("SELECT daily_push_limit FROM members WHERE id = ?").bind(memberId).first<{ daily_push_limit: number | null }>();
-  return row?.daily_push_limit ?? DEFAULT_DAILY_PUSH_LIMIT;
-}
-
-/// 今日推播用量(會員快照的 `pushUsage`):今日上限、已送則數、下次歸零的時間(UTC 0:00,ISO 8601)。
-export type PushUsage = { limit: number; sent: number; resetsAt: string };
-
-export async function pushUsageView(env: Env, memberId: string): Promise<PushUsage> {
-  const now = Date.now();
-  const [limit, usage] = await Promise.all([
-    dailyLimit(env, memberId),
-    env.DB.prepare("SELECT sent FROM push_daily_usage WHERE member_id = ? AND day = ?").bind(memberId, utcDay(now)).first<{ sent: number }>(),
-  ]);
-  return { limit, sent: usage?.sent ?? 0, resetsAt: new Date(nextUtcMidnight(now)).toISOString() };
-}
-
-/// 預留今天的一則:一個 UPSERT 完成,未滿上限才加一,同時到的請求不會互相蓋掉。回傳預留後今天的則數;已滿回 null。
-export async function reserveDailyPush(env: Env, memberId: string, day: string, limit: number): Promise<number | null> {
-  const reserved = await env.DB.prepare(
-    `INSERT INTO push_daily_usage (member_id, day, sent, limit_notified) SELECT ?1, ?2, 1, 0 WHERE ?3 > 0
-     ON CONFLICT (member_id, day) DO UPDATE SET sent = sent + 1 WHERE push_daily_usage.sent < ?3
-     RETURNING sent`,
-  )
-    .bind(memberId, day, limit)
-    .first<{ sent: number }>();
-  return reserved?.sent ?? null;
-}
-
-export async function releaseDailyPush(env: Env, memberId: string, day: string): Promise<void> {
-  await env.DB.prepare("UPDATE push_daily_usage SET sent = MAX(sent - 1, 0) WHERE member_id = ? AND day = ?").bind(memberId, day).run();
-}
-
-/// 這組配對目前收不收這個種類:種類要還在清單裡(沒停用)而且在配對的偏好內。
-export async function acceptsKind(env: Env, pairing: Pairing, kind: string): Promise<boolean> {
-  return storedKinds(pairing.kinds, await activeKindCodes(env)).includes(kind);
+/// 這則推播對應的種類代號。
+function kindOf(push: StatusPush | HostServicePush | UsagePush): KindCode {
+  return push.kind === "host_service" ? KIND.hostService : push.kind === "usage" ? KIND.usageAlert : push.status;
 }
 
 /// 這組配對今天還沒通知過時回 true(一個 UPDATE 完成,只有一個請求拿得到)。
@@ -494,7 +345,7 @@ async function claimLimitNotice(env: Env, keyHash: string, day: string): Promise
 
 /// 「今日已達上限」:照這組配對的種類開關決定送不送(關著不登記),開著而且今天還沒通知過才送;不計入每日則數。
 async function noticeDailyLimit(env: Env, pairing: Pairing, keyHash: string, limit: number, day: string): Promise<void> {
-  if ((await acceptsKind(env, pairing, "daily_limit_reached")) && (await claimLimitNotice(env, keyHash, day))) {
+  if ((await acceptsKind(env, pairing, KIND.dailyLimitReached)) && (await claimLimitNotice(env, keyHash, day))) {
     await sendLimitNotice(env, pairing, keyHash, limit);
   }
 }
@@ -522,48 +373,73 @@ function limitNoticePayload(keyHash: string, limit: number, hostName: string | n
       "mutable-content": 1,
     },
     pairing: keyHash,
-    event: "daily_limit_reached",
+    event: KIND.dailyLimitReached,
   };
 }
 
-/// 登記這次的主機服務事件;24 小時內送過同一組 event＋version 時回 false。
-/// 一個 UPSERT 完成，同時到的重複請求只有一個拿得到。
-async function claimHostServiceEvent(env: Env, keyHash: string, memberId: string, push: HostServicePush, now: number): Promise<boolean> {
+/// 去重登記:成功預留的推播在失敗時以 `release` 還回,重送才不會被當成送過。
+type Reservation = { release: () => Promise<void> };
+const NO_DEDUP: Reservation = { release: async () => {} };
+
+/// 依推播種類登記去重(用量通知以會員為單位、主機服務事件與佇列暫停以配對為單位);重複時回 null,不需要去重的種類回空登記。
+/// 每個登記都是一個 INSERT／UPSERT 完成,同時到的重複請求只有一個拿得到。
+async function reserveDedup(env: Env, push: PushRequest, keyHash: string, memberId: string, now: number): Promise<Reservation | null> {
+  if (push.kind === "usage") {
+    return reserveUsageAlert(env, memberId, push, now);
+  }
+  if (push.kind === "host_service") {
+    return reserveHostServiceEvent(env, keyHash, memberId, push, now);
+  }
+  if (push.kind === "status" && push.status === KIND.queuePaused) {
+    return reserveQueuePaused(env, keyHash, memberId, push.pane ?? "", now);
+  }
+  return NO_DEDUP;
+}
+
+/// 主機服務事件:24 小時內送過同一組 event＋version 時回 null。
+async function reserveHostServiceEvent(env: Env, keyHash: string, memberId: string, push: HostServicePush, now: number): Promise<Reservation | null> {
+  // 去重主鍵的 version:欄位 NOT NULL,沒帶版本存空字串。
+  const version = push.version ?? "";
   const claimed = await env.DB.prepare(
     `INSERT INTO host_service_push_events (key_hash, member_id, event, version, sent_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (key_hash, event, version) DO UPDATE SET sent_at = excluded.sent_at
      WHERE host_service_push_events.sent_at <= ?
      RETURNING key_hash`,
   )
-    .bind(keyHash, memberId, push.event, dedupVersion(push), now, now - HOST_SERVICE_DEDUP_MS)
+    .bind(keyHash, memberId, push.event, version, now, now - HOST_SERVICE_DEDUP_MS)
     .first();
-  return claimed !== null;
+  if (claimed === null) {
+    return null;
+  }
+  return {
+    release: async () => {
+      await env.DB.prepare("DELETE FROM host_service_push_events WHERE key_hash = ? AND event = ? AND version = ?").bind(keyHash, push.event, version).run();
+    },
+  };
 }
 
-async function releaseHostServiceEvent(env: Env, keyHash: string, push: HostServicePush): Promise<void> {
-  await env.DB.prepare("DELETE FROM host_service_push_events WHERE key_hash = ? AND event = ? AND version = ?")
-    .bind(keyHash, push.event, dedupVersion(push))
-    .run();
-}
-
-/// 去重主鍵的 version:欄位 NOT NULL,沒帶版本存空字串。
-function dedupVersion(push: HostServicePush): string {
-  return push.version ?? "";
-}
-
-/// 登記這次的用量通知;同一會員同一 agent、週期、門檻送過時回 false(一個 INSERT 完成,同時到的重複請求只有一個拿得到)。
-async function claimUsageAlert(env: Env, memberId: string, push: UsagePush, now: number): Promise<boolean> {
+/// 用量通知:同一會員同一 agent、週期、門檻送過時回 null(多組配對也只送一次)。
+async function reserveUsageAlert(env: Env, memberId: string, push: UsagePush, now: number): Promise<Reservation | null> {
   const claimed = await env.DB.prepare(
     `INSERT INTO usage_alert_events (member_id, agent, resets_at, threshold, sent_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (member_id, agent, resets_at, threshold) DO NOTHING RETURNING member_id`,
   )
     .bind(memberId, push.agent, push.resetsAt, push.threshold, now)
     .first();
-  return claimed !== null;
+  if (claimed === null) {
+    return null;
+  }
+  return {
+    release: async () => {
+      await env.DB.prepare("DELETE FROM usage_alert_events WHERE member_id = ? AND agent = ? AND resets_at = ? AND threshold = ?")
+        .bind(memberId, push.agent, push.resetsAt, push.threshold)
+        .run();
+    },
+  };
 }
 
-/// 登記這次的佇列暫停;窗口內同一組密鑰＋pane 送過時回 false。一個 UPSERT 完成,同時到的重複請求只有一個拿得到。
-async function claimQueuePaused(env: Env, keyHash: string, memberId: string, pane: string, now: number): Promise<boolean> {
+/// 佇列暫停:窗口內同一組密鑰＋pane 送過時回 null。
+async function reserveQueuePaused(env: Env, keyHash: string, memberId: string, pane: string, now: number): Promise<Reservation | null> {
   const claimed = await env.DB.prepare(
     `INSERT INTO queue_paused_events (key_hash, member_id, pane, sent_at) VALUES (?, ?, ?, ?)
      ON CONFLICT (key_hash, pane) DO UPDATE SET sent_at = excluded.sent_at
@@ -572,26 +448,14 @@ async function claimQueuePaused(env: Env, keyHash: string, memberId: string, pan
   )
     .bind(keyHash, memberId, pane, now, now - QUEUE_PAUSED_DEDUP_MS)
     .first();
-  return claimed !== null;
-}
-
-async function releaseUsageAlert(env: Env, memberId: string, push: UsagePush): Promise<void> {
-  await env.DB.prepare("DELETE FROM usage_alert_events WHERE member_id = ? AND agent = ? AND resets_at = ? AND threshold = ?")
-    .bind(memberId, push.agent, push.resetsAt, push.threshold)
-    .run();
-}
-
-async function releaseQueuePaused(env: Env, keyHash: string, pane: string): Promise<void> {
-  await env.DB.prepare("DELETE FROM queue_paused_events WHERE key_hash = ? AND pane = ?").bind(keyHash, pane).run();
-}
-
-export function pairingRevoked(): ApiError {
-  return new ApiError(410, "pairing_revoked", "This device no longer accepts notifications. Turn notifications on again in Purrdr.");
-}
-
-/// 副標題 = 這組配對的電腦名稱;沒有名稱(舊配對)不帶,由 app 的 Notification Service Extension 補。
-export function subtitleOf(hostName: string | null): { subtitle?: string } {
-  return hostName === null ? {} : { subtitle: hostName };
+  if (claimed === null) {
+    return null;
+  }
+  return {
+    release: async () => {
+      await env.DB.prepare("DELETE FROM queue_paused_events WHERE key_hash = ? AND pane = ?").bind(keyHash, pane).run();
+    },
+  };
 }
 
 const LONG_WORK_LOC_KEY = "An agent finished a long task.";
@@ -599,12 +463,12 @@ const LONG_WORK_LOC_KEY = "An agent finished a long task.";
 /// 各狀態的固定內文(app 的字串表以 `loc-key` 翻譯)、通知類別與中斷等級。
 /// 「需要你」「仍在等你」用 Time Sensitive;「完成」「可能卡住」用 active,專注模式下不打斷。
 const STATUS_ALERTS: Record<PushStatus, { locKey: string; fallbackLocKey?: string; category: string; interruptionLevel: string }> = {
-  blocked: { locKey: "An agent needs you.", category: "AGENT_BLOCKED", interruptionLevel: "time-sensitive" },
-  done: { locKey: "An agent finished.", category: "AGENT_DONE", interruptionLevel: "active" },
-  stuck: { locKey: "An agent may be stuck.", category: "AGENT_STUCK", interruptionLevel: "active" },
-  reminder: { locKey: "An agent is still waiting for you.", category: "AGENT_REMINDER", interruptionLevel: "time-sensitive" },
+  [KIND.blocked]: { locKey: "An agent needs you.", category: "AGENT_BLOCKED", interruptionLevel: "time-sensitive" },
+  [KIND.done]: { locKey: "An agent finished.", category: "AGENT_DONE", interruptionLevel: "active" },
+  [KIND.stuck]: { locKey: "An agent may be stuck.", category: "AGENT_STUCK", interruptionLevel: "active" },
+  [KIND.reminder]: { locKey: "An agent is still waiting for you.", category: "AGENT_REMINDER", interruptionLevel: "time-sensitive" },
   // 內文帶 Tab 名稱(`loc-args`);沒有 Tab 時用 `fallbackLocKey`(不含參數)。
-  queue_paused: { locKey: "Queue paused in %@.", fallbackLocKey: "Queue paused.", category: "AGENT_QUEUE_PAUSED", interruptionLevel: "active" },
+  [KIND.queuePaused]: { locKey: "Queue paused in %@.", fallbackLocKey: "Queue paused.", category: "AGENT_QUEUE_PAUSED", interruptionLevel: "active" },
 };
 
 /// APNs payload 由後台組：標題是 workspace 名稱，內文依狀態固定。
@@ -679,7 +543,7 @@ function usagePayload(push: UsagePush, keyHash: string, hostName: string | null)
       "mutable-content": 1,
     },
     pairing: keyHash,
-    event: "usage_alert",
+    event: KIND.usageAlert,
     agent: push.agent,
     threshold: push.threshold,
   };
@@ -706,48 +570,4 @@ function hostServicePayload(push: HostServicePush, keyHash: string, hostName: st
     event: push.event,
     ...(push.version === null ? {} : { version: push.version }),
   };
-}
-
-export async function apnsReason(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { reason?: unknown };
-    return typeof body.reason === "string" ? body.reason : "";
-  } catch {
-    return "";
-  }
-}
-
-export async function deliverToApns(env: Env, pairing: Pairing, payload: Record<string, unknown>): Promise<Response> {
-  try {
-    return await fetch(`${APNS_ORIGINS[pairing.environment]}/3/device/${pairing.device_token}`, {
-      method: "POST",
-      headers: {
-        authorization: `bearer ${await providerToken(env)}`,
-        "apns-topic": env.APPLE_CLIENT_ID,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
-        "apns-expiration": String(Math.floor(Date.now() / 1000) + 3600),
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    throw new ApiError(502, "apns_failed", "Couldn't reach Apple Push Notification service.");
-  }
-}
-
-/// APNs provider token(ES256 JWT):Apple 要求 20～60 分鐘內重用同一個，太常換會被拒(TooManyProviderTokenUpdates)。
-/// iat 取整到 45 分，不同 isolate 在同一段簽出的權杖 header 與 payload 相同;ECDSA 簽章本身隨機，由各 isolate 快取。
-let cachedProviderToken: { keyId: string; issuedAt: number; token: string } | undefined;
-const PROVIDER_TOKEN_WINDOW_SECONDS = 45 * 60;
-
-async function providerToken(env: Env): Promise<string> {
-  const issuedAt = Math.floor(Date.now() / 1000 / PROVIDER_TOKEN_WINDOW_SECONDS) * PROVIDER_TOKEN_WINDOW_SECONDS;
-  if (cachedProviderToken && cachedProviderToken.keyId === env.APNS_KEY_ID && cachedProviderToken.issuedAt === issuedAt) {
-    return cachedProviderToken.token;
-  }
-  const key = await importPKCS8(env.APNS_PRIVATE_KEY, "ES256");
-  const token = await new SignJWT({}).setProtectedHeader({ alg: "ES256", kid: env.APNS_KEY_ID }).setIssuer(env.APPLE_TEAM_ID).setIssuedAt(issuedAt).sign(key);
-  cachedProviderToken = { keyId: env.APNS_KEY_ID, issuedAt, token };
-  return token;
 }

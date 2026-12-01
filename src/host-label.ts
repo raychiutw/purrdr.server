@@ -1,4 +1,4 @@
-import { ApiError } from "./http";
+import { invalid } from "./http";
 
 /// 配對的電腦名稱與主機圖示(purrdr.server#39、ADR-0016)。只存名稱、系統圖示代號與顏色,不存位址、IP 或任何連線資訊。
 
@@ -9,10 +9,6 @@ const ICON_SYMBOL = /^[A-Za-z0-9.]{1,64}$/;
 const ICON_COLOR = /^(#[0-9A-Fa-f]{6}|[A-Za-z][A-Za-z0-9]{0,31})$/;
 
 export type HostIcon = { symbol: string; color: string };
-
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}
 
 /// 選填的顯示名稱:控制字元(含換行、跳格、Unicode 行／段分隔符)換成空白後修掉頭尾,剩下空的當成沒有名稱;
 /// 最長 `max` 個字元(以 code point 計)。不是字串或太長回 400。沒帶回 `undefined`。
