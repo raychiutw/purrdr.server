@@ -304,6 +304,11 @@ describe("確認合併 POST /v1/members/me/identities/merge", () => {
     await insertUsage(mine, 80);
     await insertUsage(mine, 95);
     await insertUsage(theirs, 80);
+    const insertGrouped = (memberId: string, group: string) =>
+      env.DB.prepare("INSERT INTO usage_alert_group_events (member_id, agent, model_group, resets_at, threshold, sent_at) VALUES (?, 'agy', ?, 1900000000, 80, 1)").bind(memberId, group).run();
+    await insertGrouped(mine, "gemini");
+    await insertGrouped(mine, "third-party");
+    await insertGrouped(theirs, "gemini");
 
     const merge = await api("POST", MERGE, { accessToken: me.body.accessToken, body: await googleCredential("google-user-1") });
 
@@ -318,6 +323,47 @@ describe("確認合併 POST /v1/members/me/identities/merge", () => {
       { member_id: survivor, threshold: 95 },
     ]);
     expect(await count("usage_alert_events", `member_id NOT IN (SELECT id FROM members)`)).toBe(0);
+    const grouped = await env.DB.prepare("SELECT member_id, model_group FROM usage_alert_group_events ORDER BY model_group").all();
+    expect(grouped.results).toEqual([
+      { member_id: survivor, model_group: "gemini" },
+      { member_id: survivor, model_group: "third-party" },
+    ]);
+  });
+
+  it("合併後保留會員仍有即時動態、投遞紀錄與每日則數(同一天的則數相加)", async () => {
+    const me = await signInWithApple("apple-user-1");
+    const other = await signInWithGoogle("google-user-1");
+    const mine = me.body.member.id;
+    const theirs = other.body.member.id;
+    await giveSubscription(theirs);
+    await insertPairing({ keyHash: "a".repeat(64), memberId: mine, deviceToken: "token-mine", deviceId: "device-mine" });
+    await env.DB.prepare("INSERT INTO live_activity_agents (key_hash, agent_id, member_id, agent, state, updated_at) VALUES (?, 'agent-1', ?, 'claude', 'running', 1)")
+      .bind("a".repeat(64), mine)
+      .run();
+    await env.DB.prepare("INSERT INTO live_activity_tokens (device_id, member_id, token, environment, updated_at) VALUES ('device-mine', ?, ?, 'sandbox', 1)")
+      .bind(mine, "ab".repeat(32))
+      .run();
+    await env.DB.prepare("INSERT INTO push_delivered_messages (message_id, member_id, delivered_at) VALUES ('message-1', ?, 1)").bind(mine).run();
+    await env.DB.prepare("INSERT INTO push_delivery_failures (message_id, member_id, kind, attempts, reason, failed_at) VALUES ('message-2', ?, 'blocked', 1, 'x', 1)")
+      .bind(mine)
+      .run();
+    const insertUsage = (memberId: string, day: string, sent: number, notified: number) =>
+      env.DB.prepare("INSERT INTO push_daily_usage (member_id, day, sent, limit_notified) VALUES (?, ?, ?, ?)").bind(memberId, day, sent, notified).run();
+    await insertUsage(mine, "2026-12-01", 3, 1);
+    await insertUsage(theirs, "2026-12-01", 4, 0);
+    await insertUsage(mine, "2026-11-30", 2, 0);
+
+    const merge = await api("POST", MERGE, { accessToken: me.body.accessToken, body: await googleCredential("google-user-1") });
+
+    expect(merge.status).toBe(200);
+    for (const table of ["live_activity_agents", "live_activity_tokens", "push_delivered_messages", "push_delivery_failures"]) {
+      expect(await count(table, `member_id = '${theirs}'`), table).toBe(1);
+    }
+    const usage = await env.DB.prepare("SELECT member_id, day, sent, limit_notified FROM push_daily_usage ORDER BY day").all();
+    expect(usage.results).toEqual([
+      { member_id: theirs, day: "2026-11-30", sent: 2, limit_notified: 0 },
+      { member_id: theirs, day: "2026-12-01", sent: 7, limit_notified: 1 },
+    ]);
   });
 
   it("到期但狀態還是 active 的舊列不會擋合併(合併前先依時間修正)", async () => {

@@ -59,7 +59,7 @@ const LIVE_STATUSES = "('active', 'grace', 'billing_retry')";
 ///
 /// - 兩邊都有有效訂閱 → 409 `subscription_conflict`,什麼都不動。
 /// - 留下資料多的那邊(見 `dataRank`),同等時留目前登入的會員;被併的會員刪除。
-/// - 單一 D1 batch(同一個 transaction)搬 identities、subscriptions、synced_hosts(同 host_id 取 modified_at 最新,同時間留下那邊的)、devices、push_pairings、sessions(連同撤銷紀錄與主機服務事件去重)的歸屬,最後刪除被併的會員。
+/// - 單一 D1 batch(同一個 transaction)搬 identities、subscriptions、synced_hosts(同 host_id 取 modified_at 最新,同時間留下那邊的)、devices、push_pairings、sessions(連同撤銷紀錄、主機服務事件去重、即時動態、投遞紀錄與每日則數)的歸屬,最後刪除被併的會員。
 /// - 兩邊有同一提供者的身分時(每種最多一個),留下那邊的保留,被併那邊的丟掉,其中的 Apple refresh token 在 batch 成功後
 ///   撤銷(盡力而為,失敗不擋合併)。
 export async function mergeMembers(
@@ -115,12 +115,30 @@ export async function mergeMembers(
       env.DB.prepare("UPDATE host_service_push_events SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("UPDATE queue_paused_events SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("UPDATE host_presence SET member_id = ? WHERE member_id = ?").bind(S, L),
+      env.DB.prepare("UPDATE live_activity_agents SET member_id = ? WHERE member_id = ?").bind(S, L),
+      env.DB.prepare("UPDATE live_activity_tokens SET member_id = ? WHERE member_id = ?").bind(S, L),
+      env.DB.prepare("UPDATE push_delivered_messages SET member_id = ? WHERE member_id = ?").bind(S, L),
+      env.DB.prepare("UPDATE push_delivery_failures SET member_id = ? WHERE member_id = ?").bind(S, L),
+      // 每日則數:同一天兩邊都有就相加、通知旗標取較大,避免合併後多出額度。
+      env.DB.prepare(
+        `INSERT INTO push_daily_usage (member_id, day, sent, limit_notified)
+         SELECT ?1, day, sent, limit_notified FROM push_daily_usage WHERE member_id = ?2 AND true
+         ON CONFLICT (member_id, day) DO UPDATE SET
+           sent = push_daily_usage.sent + excluded.sent,
+           limit_notified = MAX(push_daily_usage.limit_notified, excluded.limit_notified)`,
+      ).bind(S, L),
+      env.DB.prepare("DELETE FROM push_daily_usage WHERE member_id = ?").bind(L),
       // 用量通知去重:鍵含 member_id,兩邊重複的以 INSERT OR IGNORE 保留保留會員那份,再刪掉被合併會員的舊列。
       env.DB.prepare(
         `INSERT OR IGNORE INTO usage_alert_events (member_id, agent, resets_at, threshold, sent_at)
          SELECT ?1, agent, resets_at, threshold, sent_at FROM usage_alert_events WHERE member_id = ?2`,
       ).bind(S, L),
       env.DB.prepare("DELETE FROM usage_alert_events WHERE member_id = ?").bind(L),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO usage_alert_group_events (member_id, agent, model_group, resets_at, threshold, sent_at)
+         SELECT ?1, agent, model_group, resets_at, threshold, sent_at FROM usage_alert_group_events WHERE member_id = ?2`,
+      ).bind(S, L),
+      env.DB.prepare("DELETE FROM usage_alert_group_events WHERE member_id = ?").bind(L),
       env.DB.prepare("UPDATE sessions SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("DELETE FROM members WHERE id = ?").bind(L),
     ]);

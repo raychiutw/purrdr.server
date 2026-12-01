@@ -1,4 +1,4 @@
-import { ApiError, readJson } from "./http";
+import { invalid, readJson } from "./http";
 import { requireActiveSubscription } from "./subscriptions";
 
 /// 主機同步(#30、ADR-0007):會員各裝置共用的主機清單。
@@ -255,6 +255,3 @@ function onlyFields(object: Record<string, unknown>, allowed: readonly string[])
   }
 }
 
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}

@@ -24,9 +24,13 @@ export function errorResponse(error: ApiError): Response {
 
 /// 讀 JSON body,並確認是物件。
 export async function readJson(request: Request): Promise<Record<string, unknown>> {
+  return parseJsonObject(await request.text());
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(text);
   } catch {
     throw new ApiError(400, "invalid_request", "Request body must be JSON.");
   }
@@ -53,4 +57,39 @@ export function optionalString(body: Record<string, unknown>, field: string): st
     throw new ApiError(400, "invalid_request", `Field ${field} must be a string.`);
   }
   return value;
+}
+
+/// 64 位小寫 hex(配對密鑰與其雜湊)。
+export const HEX_64 = /^[0-9a-f]{64}$/;
+
+/// 讀有大小上限的 JSON 物件 body;超過上限回 413。
+export async function readLimitedJson(request: Request, maxBytes: number): Promise<Record<string, unknown>> {
+  const text = await request.text();
+  if (new TextEncoder().encode(text).length > maxBytes) {
+    throw new ApiError(413, "invalid_request", "Request body is too large.");
+  }
+  return parseJsonObject(text);
+}
+
+/// 有不在白名單的欄位就回 400(外掛不能多帶欄位,例如對話內容)。
+export function rejectUnknownFields(body: Record<string, unknown>, allowed: ReadonlySet<string>): void {
+  for (const field of Object.keys(body)) {
+    if (!allowed.has(field)) {
+      throw invalid(`Unknown field: ${field}.`);
+    }
+  }
+}
+
+/// 取出並驗證配對密鑰欄位 `key`。
+export function requireKey(body: Record<string, unknown>): string {
+  const key = requireString(body, "key");
+  if (!HEX_64.test(key)) {
+    throw invalid("key must be 64 lowercase hex characters.");
+  }
+  return key;
+}
+
+/// 請求內容不合法:400 `invalid_request`。
+export function invalid(message: string): ApiError {
+  return new ApiError(400, "invalid_request", message);
 }
