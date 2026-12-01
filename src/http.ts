@@ -54,3 +54,8 @@ export function optionalString(body: Record<string, unknown>, field: string): st
   }
   return value;
 }
+
+/// 請求內容不合法:400 `invalid_request`。
+export function invalid(message: string): ApiError {
+  return new ApiError(400, "invalid_request", message);
+}

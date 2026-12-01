@@ -1,4 +1,4 @@
-import { ApiError } from "./http";
+import { invalid } from "./http";
 
 /// 通知種類清單(purrdr.server#39、ADR-0016):種類存在 `push_kinds` 資料表,註冊與修改配對時以它為準。
 /// 新增種類只要在資料表加一列(migration),不必改程式。
@@ -27,12 +27,24 @@ type KindRow = {
   sort_order: number;
 };
 
-/// 沒帶 `kinds` 的新配對(舊版 app)只收「需要你」,加上「今日已達上限」(舊版 app 本來就收得到這則通知)。
-export const LEGACY_DEFAULT_KINDS: readonly string[] = ["blocked", "daily_limit_reached"];
+/// 通知種類代號(與 `push_kinds.code` 一致):程式裡一律引用這組常數,不寫裸字串。
+export const KIND = {
+  blocked: "blocked",
+  done: "done",
+  stuck: "stuck",
+  reminder: "reminder",
+  queuePaused: "queue_paused",
+  longWorkDone: "long_work_done",
+  hostService: "host_service",
+  usageAlert: "usage_alert",
+  dailyLimitReached: "daily_limit_reached",
+  hostOffline: "host_offline",
+  hostRecovered: "host_recovered",
+} as const;
+export type KindCode = (typeof KIND)[keyof typeof KIND];
 
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}
+/// 沒帶 `kinds` 的新配對(舊版 app)只收「需要你」,加上「今日已達上限」(舊版 app 本來就收得到這則通知)。
+export const LEGACY_DEFAULT_KINDS: readonly KindCode[] = [KIND.blocked, KIND.dailyLimitReached];
 
 /// GET /v1/push-kinds:依順序、不含停用的種類。
 export async function listKinds(env: Env): Promise<PushKindView[]> {

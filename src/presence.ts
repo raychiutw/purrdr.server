@@ -1,19 +1,8 @@
-import { ApiError, readJson, requireString } from "./http";
-import {
-  acceptsKind,
-  apnsReason,
-  dailyLimit,
-  DEAD_TOKEN_REASONS,
-  deliverToApns,
-  findPairing,
-  pairingKeyHash,
-  releaseDailyPush,
-  requirePairing,
-  reserveDailyPush,
-  subtitleOf,
-  utcDay,
-  type Pairing,
-} from "./push";
+import { ApiError, invalid, readJson, requireString } from "./http";
+import { subtitleOf } from "./apns";
+import { acceptsKind, findPairing, pairingKeyHash, requirePairing, type Pairing } from "./pairing";
+import { deliverWithDailyLimit } from "./push-delivery";
+import { KIND } from "./push-kinds";
 
 /// 主機在線狀態(purrdr.server#43、ADR-0017)。
 ///
@@ -31,16 +20,12 @@ const MAX_HEARTBEAT_BODY_BYTES = 256;
 /// 最後心跳超過這麼久(毫秒)判離線:主機每 5 分鐘一次,連續 3 次沒收到。
 export const OFFLINE_AFTER_MS = 15 * 60_000;
 
-type PresenceKind = "host_offline" | "host_recovered";
+type PresenceKind = typeof KIND.hostOffline | typeof KIND.hostRecovered;
 
 const PRESENCE_ALERTS: Record<PresenceKind, { titleLocKey: string; locKey: string }> = {
-  host_offline: { titleLocKey: "Host offline", locKey: "Your computer appears to be offline." },
-  host_recovered: { titleLocKey: "Host back online", locKey: "Your computer is back online." },
+  [KIND.hostOffline]: { titleLocKey: "Host offline", locKey: "Your computer appears to be offline." },
+  [KIND.hostRecovered]: { titleLocKey: "Host back online", locKey: "Your computer is back online." },
 };
-
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}
 
 /// POST /v1/heartbeat:回傳 `needed`(這組配對有沒有開著離線或恢復通知)。
 export async function receiveHeartbeat(env: Env, request: Request): Promise<{ needed: boolean }> {
@@ -65,8 +50,8 @@ export async function receiveHeartbeat(env: Env, request: Request): Promise<{ ne
 
   const keyHash = await pairingKeyHash(key);
   const pairing = await requirePairing(env, keyHash);
-  const wantsOffline = await acceptsKind(env, pairing, "host_offline");
-  const wantsRecovered = await acceptsKind(env, pairing, "host_recovered");
+  const wantsOffline = await acceptsKind(env, pairing, KIND.hostOffline);
+  const wantsRecovered = await acceptsKind(env, pairing, KIND.hostRecovered);
   if (!wantsOffline && !wantsRecovered) {
     await env.DB.prepare("DELETE FROM host_presence WHERE key_hash = ?").bind(keyHash).run();
     return { needed: false };
@@ -80,7 +65,7 @@ export async function receiveHeartbeat(env: Env, request: Request): Promise<{ ne
       .first();
     if (recovered !== null) {
       if (wantsRecovered) {
-        await sendPresencePush(env, keyHash, pairing, "host_recovered");
+        await sendPresencePush(env, keyHash, pairing, KIND.hostRecovered);
       }
       return { needed: true };
     }
@@ -101,7 +86,7 @@ export async function detectOfflineHosts(env: Env): Promise<void> {
   await env.DB.prepare(
     `DELETE FROM host_presence WHERE key_hash IN (
        SELECT p.key_hash FROM push_pairings p WHERE NOT EXISTS (
-         SELECT 1 FROM json_each(CASE WHEN json_valid(p.kinds) THEN p.kinds ELSE '[]' END) WHERE value IN ('host_offline', 'host_recovered')
+         SELECT 1 FROM json_each(CASE WHEN json_valid(p.kinds) THEN p.kinds ELSE '[]' END) WHERE value IN ('${KIND.hostOffline}', '${KIND.hostRecovered}')
        )
      )`,
   ).run();
@@ -111,30 +96,18 @@ export async function detectOfflineHosts(env: Env): Promise<void> {
     .all<{ key_hash: string }>();
   for (const { key_hash: keyHash } of results) {
     const pairing = await findPairing(env, keyHash);
-    if (pairing !== null && (await acceptsKind(env, pairing, "host_offline"))) {
-      await sendPresencePush(env, keyHash, pairing, "host_offline");
+    if (pairing !== null && (await acceptsKind(env, pairing, KIND.hostOffline))) {
+      await sendPresencePush(env, keyHash, pairing, KIND.hostOffline);
     }
   }
 }
 
-/// 送一則離線或恢復通知:先預留每日則數(達上限就略過,不重送),沒送到 APNs 還回去;失敗不拋錯,排程不因單一配對中斷。
+/// 送一則離線或恢復通知:每日上限的預留、還回與 APNs 傳送共用 `deliverWithDailyLimit`,達上限就略過、不重送;失敗不拋錯,排程不因單一配對中斷。
 async function sendPresencePush(env: Env, keyHash: string, pairing: Pairing, kind: PresenceKind): Promise<void> {
-  const day = utcDay(Date.now());
-  if ((await reserveDailyPush(env, pairing.member_id, day, await dailyLimit(env, pairing.member_id))) === null) {
-    return;
-  }
   try {
-    const response = await deliverToApns(env, pairing, presencePayload(kind, keyHash, pairing.host_name));
-    if (response.ok) {
-      return;
-    }
-    await releaseDailyPush(env, pairing.member_id, day);
-    const reason = await apnsReason(response);
-    if (response.status === 410 || DEAD_TOKEN_REASONS.has(reason)) {
-      await env.DB.prepare("DELETE FROM push_pairings WHERE key_hash = ?").bind(keyHash).run();
-    }
+    await deliverWithDailyLimit(env, pairing, keyHash, presencePayload(kind, keyHash, pairing.host_name), Date.now());
   } catch {
-    await releaseDailyPush(env, pairing.member_id, day);
+    // 連不上 APNs:每日則數已還回,下次轉換再送。
   }
 }
 

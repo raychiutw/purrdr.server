@@ -1,4 +1,4 @@
-import { ApiError, optionalString, readJson } from "./http";
+import { ApiError, invalid, optionalString, readJson } from "./http";
 import { iconView, MAX_HOST_NAME_LENGTH, readIcon, readLabel, type HostIcon } from "./host-label";
 import { activeKindCodes, readKinds, storedKinds } from "./push-kinds";
 
@@ -17,10 +17,6 @@ const MIGRATED_PREFIX = "token:";
 const REVOKED_PAIRING_RETENTION_MS = 90 * 24 * 60 * 60_000;
 
 export type DeviceIdentity = { deviceId: string | null; name: string | null; model: string | null };
-
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}
 
 function parseDeviceId(value: string): string {
   const deviceId = value.toLowerCase();
