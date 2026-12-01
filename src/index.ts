@@ -14,6 +14,7 @@ import {
 } from "./members";
 import { syncHosts } from "./host-sync";
 import { mergeMembers, mergeSummary } from "./merge";
+import { reportAgentState, registerActivityToken, removeActivityToken, sweepExpiredActivities } from "./live-activity";
 import { detectOfflineHosts, receiveHeartbeat } from "./presence";
 import { registerPairing, revokePairing, sendPush } from "./push";
 import { consumePushBatch } from "./push-consumer";
@@ -50,6 +51,7 @@ export default {
   /// Cron Trigger(每 5 分鐘,見 wrangler.jsonc):判定主機離線(#43)。
   async scheduled(_controller, env, _ctx): Promise<void> {
     await detectOfflineHosts(env);
+    await sweepExpiredActivities(env);
   },
   /// 推播佇列的消費端(#52):送 APNs、重試、死信;佇列由 `PUSH_QUEUE_ENABLED` 開關決定有沒有流量。
   async queue(batch, env, _ctx): Promise<void> {
@@ -174,6 +176,14 @@ async function route(request: Request, env: Env): Promise<Response> {
     case "GET /v1/push-kinds":
       await authenticate(env, request);
       return json({ kinds: await listKinds(env) });
+    case "PUT /v1/members/me/live-activity-token":
+      await registerActivityToken(env, await authenticate(env, request), request);
+      return new Response(null, { status: 204 });
+    case "DELETE /v1/members/me/live-activity-token":
+      await removeActivityToken(env, await authenticate(env, request), url.searchParams.get("deviceId"));
+      return new Response(null, { status: 204 });
+    case "POST /v1/live-activity":
+      return json({ delivered: await reportAgentState(env, request) });
     case "POST /v1/heartbeat":
       return json(await receiveHeartbeat(env, request));
     case "POST /v1/push":
