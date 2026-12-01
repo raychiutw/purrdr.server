@@ -33,7 +33,7 @@ CI(`.github/workflows/ci.yml`,PR 與推到 `master`):`npm ci`、`npm run typeche
 
 - 版本號放 `package.json` 的 `version`(語意化版本,起點 `0.1.0`)。`CHANGELOG.md` 每版一段 `## <版本>`,用一般使用者看得懂的白話寫這版改了什麼,不寫內部實作、協定名稱或 issue 編號。
 - 要發行一版:開 PR 把 `package.json` 的版本號升上去(`npm version <新版本> --no-git-tag-version`,連 `package-lock.json` 一起改),同一個 PR 在 `CHANGELOG.md` 加上那個版本的段落。PR CI 的「版本說明」會檢查目前版本在 `CHANGELOG.md` 有對應段落,沒有就失敗。
-- PR 合併進 `master` 且版本號有變時,`.github/workflows/release.yml` 自動打 tag `v<版本>` 並建立 GitHub Release,說明是「## 本版更新」接 `CHANGELOG.md` 那一段(沒有對應段落只警告,不擋發行)。也可手動觸發(`gh workflow run release.yml --ref master`),但同一版本的 Release 已存在時會失敗、不覆蓋。
+- PR 合併進 `master` 且版本號有變時,`.github/workflows/release.yml` 自動打 tag `v<版本>` 並建立 GitHub Release,說明是「## 本版更新」接 `CHANGELOG.md` 那一段(沒有對應段落只警告,不擋發行)。也可手動觸發(`gh workflow run release.yml --ref master`),但同一版本的 Release 已存在時會失敗、不覆蓋。維護分支 `release/*`(例如 0.55.x 的修正)同樣會發行,但該 Release 不標為最新;其他分支不能發行。判斷邏輯在 `scripts/release-decision.sh`,測試在 `scripts/tests/`(`npm test` 會一併跑)。
 - **Release 不部署**:不執行 migration、不上傳 Worker、不碰 secret。部署仍由使用者手動(見「部署」)。
 - 還沒有版本機制之前部署過的內容不補 tag;`0.1.0` 的說明涵蓋到這個版本為止的全部功能。
 

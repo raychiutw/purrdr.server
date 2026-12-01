@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run",
+    "test": "npm run test:scripts && vitest run",
+    "test:scripts": "node --test scripts/tests/*.node-test.mjs",
     "typecheck": "wrangler types --strict-vars=false --check && tsc --noEmit",
     "types": "wrangler types --strict-vars=false",
     "dev": "wrangler dev"
