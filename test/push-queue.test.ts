@@ -121,6 +121,189 @@ describe("排隊內容", () => {
   });
 });
 
+describe("每則通知的到期時間(expiresAt,Unix 秒)", () => {
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+  it("沒帶:沿用預設 10 分鐘", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["blocked"]);
+    const before = Date.now();
+
+    await push(blocked(key));
+
+    expect(enqueued[0]!.expiresAt).toBeGreaterThanOrEqual(before + 10 * 60_000);
+    expect(enqueued[0]!.expiresAt).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
+  });
+
+  it("有帶:佇列訊息的到期是那個時間(毫秒),排隊內容不多出欄位", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["blocked"]);
+    const expiresAt = nowSeconds() + 90;
+
+    const sent = await push({ ...blocked(key), expiresAt });
+
+    expect(sent.body).toEqual({ delivered: true });
+    expect(enqueued[0]!.expiresAt).toBe(expiresAt * 1000);
+    expect(enqueued[0]!.push).not.toHaveProperty("expiresAt");
+  });
+
+  it("超過上限(1 小時)的收斂成上限", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["blocked"]);
+
+    await push({ ...blocked(key), expiresAt: nowSeconds() + 24 * 3600 });
+
+    expect(enqueued[0]!.expiresAt).toBeLessThanOrEqual(Date.now() + 3600_000);
+    expect(enqueued[0]!.expiresAt).toBeGreaterThan(Date.now() + 3500_000);
+  });
+
+  it("每種請求都能帶:主機服務事件、測試通知、用量通知", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["host_service", "usage_alert"]);
+    const expiresAt = nowSeconds() + 60;
+
+    await push({ key, event: "host_service_update_available", expiresAt });
+    await push({ key, event: "test", expiresAt });
+    await push({ key, status: "usage", agent: "claude", threshold: 80, resetsAt: 1_900_000_000, expiresAt });
+
+    expect(enqueued.map((message) => message.expiresAt)).toEqual([expiresAt * 1000, expiresAt * 1000, expiresAt * 1000]);
+  });
+
+  it("不合法(毫秒、負數、小數、字串)回 400", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["blocked"]);
+
+    for (const bad of [Date.now(), -1, 0, 1.5, "soon"]) {
+      expect((await push({ ...blocked(key), expiresAt: bad })).status, String(bad)).toBe(400);
+    }
+    expect(enqueued).toHaveLength(0);
+  });
+
+  it("已經過期:不入佇列、不送,回 delivered false(開關開／關一致)", async () => {
+    const { key } = await pairedWith(["blocked"]);
+    const expired = { ...blocked(key), expiresAt: nowSeconds() - 5 };
+
+    const direct = await push(expired);
+    enableQueue();
+    const queued = await push(expired);
+
+    expect(direct.body).toEqual({ delivered: false });
+    expect(queued.body).toEqual({ delivered: false });
+    expect(enqueued).toHaveLength(0);
+    expect(identityProviders.apnsCalls).toHaveLength(0);
+  });
+
+  it("開關關閉時帶未來的到期:照常直接送", async () => {
+    const { key } = await pairedWith(["blocked"]);
+
+    const sent = await push({ ...blocked(key), expiresAt: nowSeconds() + 60 });
+
+    expect(sent.body).toEqual({ delivered: true });
+    expect(identityProviders.apnsCalls).toHaveLength(1);
+  });
+});
+
+describe("入佇列前就能判斷的結果:開關開／關回應一致", () => {
+  for (const queueEnabled of [false, true]) {
+    const mode = queueEnabled ? "開" : "關";
+    const setMode = () => {
+      if (queueEnabled) {
+        enableQueue();
+      }
+    };
+
+    it(`開關${mode}:配對不存在回 404`, async () => {
+      setMode();
+
+      const sent = await push(blocked(pairingKey()));
+
+      expect(sent.status).toBe(404);
+      expect(sent.body.error.code).toBe("pairing_not_found");
+    });
+
+    it(`開關${mode}:配對已撤銷回 410`, async () => {
+      setMode();
+      const { me } = await pairedWith(["blocked"]);
+      const revokedKey = pairingKey();
+      await env.DB.prepare("INSERT INTO revoked_push_pairings (key_hash, member_id, revoked_at) VALUES (?, ?, ?)").bind(await hashOf(revokedKey), me.id, Date.now()).run();
+
+      const sent = await push(blocked(revokedKey));
+
+      expect(sent.status).toBe(410);
+      expect(sent.body.error.code).toBe("pairing_revoked");
+    });
+
+    it(`開關${mode}:今日已達上限回 429 daily_limit_reached、帶 retry-after、不入佇列`, async () => {
+      setMode();
+      const { me, key } = await pairedWith(["blocked"]);
+      await env.DB.prepare("UPDATE members SET daily_push_limit = 0 WHERE id = ?").bind(me.id).run();
+
+      const sent = await push(blocked(key));
+
+      expect(sent.status).toBe(429);
+      expect(sent.body.error.code).toBe("daily_limit_reached");
+      expect(sent.headers.get("retry-after")).not.toBeNull();
+      expect(enqueued).toHaveLength(0);
+      expect(identityProviders.apnsCalls).toHaveLength(0);
+    });
+
+    it(`開關${mode}:已送過的主機服務事件 24 小時內回 delivered false`, async () => {
+      setMode();
+      const { key } = await pairedWith(["host_service"]);
+      await push({ key, event: "host_service_update_available" });
+      for (const message of enqueued) {
+        await consume(message, { id: message.id });
+      }
+
+      const again = await push({ key, event: "host_service_update_available" });
+
+      expect(again.body).toEqual({ delivered: false });
+      expect(enqueued).toHaveLength(queueEnabled ? 1 : 0);
+      expect(identityProviders.apnsCalls).toHaveLength(1);
+    });
+
+    it(`開關${mode}:已送過的用量通知回 delivered false`, async () => {
+      setMode();
+      const { key } = await pairedWith(["usage_alert"]);
+      const usage = { key, status: "usage", agent: "claude", threshold: 80, resetsAt: 1_900_000_000 };
+      await push(usage);
+      for (const message of enqueued) {
+        await consume(message, { id: message.id });
+      }
+
+      const again = await push(usage);
+
+      expect(again.body).toEqual({ delivered: false });
+      expect(identityProviders.apnsCalls).toHaveLength(1);
+    });
+
+    it(`開關${mode}:佇列暫停同一 pane 60 秒內只送一次`, async () => {
+      setMode();
+      const { key } = await pairedWith(["queue_paused"]);
+      const paused = { key, workspace: "weather-app", status: "queue_paused", pane: "w2:p1" };
+      await push(paused);
+      for (const message of enqueued) {
+        await consume(message, { id: message.id });
+      }
+
+      const again = await push(paused);
+
+      expect(again.body).toEqual({ delivered: false });
+      expect(identityProviders.apnsCalls).toHaveLength(1);
+    });
+  }
+
+  it("只有入佇列後才知道的結果(APNs 失敗)才在請求端回 delivered true", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["blocked"]);
+    identityProviders.apnsReplies = [{ status: 400, reason: "BadTopic" }];
+
+    const sent = await push(blocked(key));
+
+    expect(sent.body).toEqual({ delivered: true });
+  });
+});
+
 describe("消費端送出", () => {
   it("送到假 APNs 一次、payload 與直接送相同、扣一則每日則數、ack", async () => {
     enableQueue();
@@ -215,6 +398,78 @@ describe("暫時失敗與重試", () => {
     await consume(enqueued[0], { attempts: 2 });
 
     expect(await count("push_delivery_failures")).toBe(0);
+  });
+});
+
+/// 第一次執行符合 `statement` 的 SQL 時丟例外,之後照常。
+function failDatabaseOnce(statement: RegExp) {
+  const original = env.DB.prepare.bind(env.DB);
+  let failed = false;
+  vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+    if (!failed && statement.test(sql)) {
+      failed = true;
+      throw new Error("database unavailable");
+    }
+    return original(sql);
+  });
+}
+
+describe("重試只送一次(記錄與送出各步失敗)", () => {
+  it("送出前登記失敗:沒送出、交回佇列;重試後只送一次、扣一則", async () => {
+    enableQueue();
+    const { me, key } = await pairedWith(["blocked"]);
+    await push(blocked(key));
+    failDatabaseOnce(/INTO push_delivered_messages/);
+
+    const first = await consume(enqueued[0], { attempts: 1 });
+    const second = await consume(enqueued[0], { attempts: 2 });
+
+    expect(first.retried).not.toBeNull();
+    expect(second.acked).toBe(true);
+    expect(identityProviders.apnsCalls).toHaveLength(1);
+    expect(await sentToday(me.accessToken)).toBe(1);
+  });
+
+  it("送出後的收尾失敗:交回佇列,重試只 ack、不再送", async () => {
+    enableQueue();
+    const { me, key } = await pairedWith(["blocked"]);
+    await push(blocked(key));
+    failDatabaseOnce(/DELETE FROM push_delivery_failures/);
+
+    const first = await consume(enqueued[0], { attempts: 1 });
+    const second = await consume(enqueued[0], { attempts: 2 });
+
+    expect(first.retried).not.toBeNull();
+    expect(second.acked).toBe(true);
+    expect(identityProviders.apnsCalls).toHaveLength(1);
+    expect(await sentToday(me.accessToken)).toBe(1);
+  });
+
+  it("去重登記失敗:沒送出;重試後只送一次", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["host_service"]);
+    await push({ key, event: "host_service_update_available" });
+    failDatabaseOnce(/INTO host_service_push_events/);
+
+    const first = await consume(enqueued[0], { attempts: 1 });
+    const second = await consume(enqueued[0], { attempts: 2 });
+
+    expect(first.retried).not.toBeNull();
+    expect(second.acked).toBe(true);
+    expect(identityProviders.apnsCalls).toHaveLength(1);
+  });
+
+  it("APNs 失敗:登記還回,重試能送出;成功後同一則再來不重送", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["blocked"]);
+    await push(blocked(key));
+    identityProviders.apnsReplies = [{ status: 503, reason: "ServiceUnavailable" }];
+
+    await consume(enqueued[0], { attempts: 1 });
+    await consume(enqueued[0], { attempts: 2 });
+    await consume(enqueued[0], { attempts: 3 });
+
+    expect(identityProviders.apnsCalls).toHaveLength(2);
   });
 });
 

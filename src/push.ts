@@ -1,12 +1,13 @@
 import { sha256Hex } from "./identity";
-import { ApiError, invalid, readJson, requireString } from "./http";
+import { ApiError, HEX_64, invalid, readJson, readLimitedJson, rejectUnknownFields, requireKey, requireString } from "./http";
 import { MAX_HOST_NAME_LENGTH, readIcon, readLabel } from "./host-label";
 import { legacyDeviceId, readDeviceIdentity } from "./push-devices";
 import { KIND, LEGACY_DEFAULT_KINDS, readKinds, type KindCode } from "./push-kinds";
 import { deliverToApns, subtitleOf } from "./apns";
-import { nextUtcMidnight } from "./daily-limit";
+import { dailyLimit, hasReachedDailyLimit, nextUtcMidnight, utcDay } from "./daily-limit";
 import { acceptsKind, pairingKeyHash, pairingRevoked, requirePairing, type Pairing } from "./pairing";
 import { deliverWithDailyLimit } from "./push-delivery";
+import { presencePayload, type PresenceKind } from "./presence";
 import { enqueuePush, pushQueueEnabled } from "./push-queue";
 
 /// 推播(#29、ADR-0004、ADR-0007)。
@@ -17,24 +18,23 @@ import { enqueuePush, pushQueueEnabled } from "./push-queue";
 ///   多帶任何欄位(例如對話內容)一律拒絕，所以對話內容不會經過後台或 APNs。
 /// - 主機服務以同一組密鑰送事件(有新版、已更新、已退回),只能帶事件與版本;同一事件 24 小時只送一次。
 
-const HEX_64 = /^[0-9a-f]{64}$/;
 const DEVICE_TOKEN = /^[0-9a-f]{64,200}$/;
 const PANE_ID = /^[A-Za-z0-9:_.-]{1,64}$/;
 const ENVIRONMENTS = new Set(["production", "sandbox"]);
 /// 外掛可以送的欄位;其他一律拒絕。
-const PUSH_FIELDS = new Set(["key", "workspace", "status", "pane", "tab", "workSeconds"]);
+const PUSH_FIELDS = new Set(["key", "workspace", "status", "pane", "tab", "workSeconds", "expiresAt"]);
 /// 方案用量通知(#42)可以送的欄位:不帶 workspace、pane、tab。
-const USAGE_PUSH_FIELDS = new Set(["key", "status", "agent", "threshold", "resetsAt", "group"]);
+const USAGE_PUSH_FIELDS = new Set(["key", "status", "agent", "threshold", "resetsAt", "group", "expiresAt"]);
 const USAGE_AGENTS: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
 /// 選填的模型群組(去重用):1 到 32 個英數、底線、點或連字號。
 const USAGE_GROUP = /^[A-Za-z0-9_.-]{1,32}$/;
 const USAGE_THRESHOLDS = new Set([80, 95]);
-/// resetsAt 是 Unix 秒;上限擋掉誤送毫秒(約西元 2100 年)。
-const MAX_RESETS_AT = 4_102_444_800;
+/// resetsAt、expiresAt 是 Unix 秒;上限擋掉誤送毫秒(約西元 2100 年)。
+const MAX_UNIX_SECONDS = 4_102_444_800;
 /// 主機服務事件可以送的欄位;與上面的狀態形狀互斥。
-const HOST_SERVICE_PUSH_FIELDS = new Set(["key", "event", "version"]);
+const HOST_SERVICE_PUSH_FIELDS = new Set(["key", "event", "version", "expiresAt"]);
 /// 測試通知(#19):配對密鑰、事件名與選填的主機名稱，不收 version、pane 等任何其他欄位。
-const TEST_PUSH_FIELDS = new Set(["key", "event", "host_name"]);
+const TEST_PUSH_FIELDS = new Set(["key", "event", "host_name", "expiresAt"]);
 const MAX_TAB_LENGTH = 100;
 /// 「長時間工作完成」的門檻(秒):固定寫在後台,使用者不能調(#40)。
 const LONG_WORK_SECONDS = 600;
@@ -48,8 +48,7 @@ export const PUSH_RATE_LIMIT = 10;
 const PUSH_RATE_WINDOW_MS = 60_000;
 /// 主機服務事件同一組密鑰＋event＋version 多久內只送一次。
 const HOST_SERVICE_DEDUP_MS = 24 * 60 * 60_000;
-/// 佇列暫停:同一組密鑰＋pane 多久內只送一次。主機端本來就承諾同一次暫停只送一次,這裡只擋重試與重複請求;
-/// 60 秒只用來擋重送與重試;「恢復後再暫停」(host 契約:會再送)通常相隔更久,會再收到。
+/// 佇列暫停:同一組密鑰＋pane 多久內只送一次(只擋重送與重試,「恢復後再暫停」通常相隔更久,會再收到)。
 const QUEUE_PAUSED_DEDUP_MS = 60_000;
 // MARK: - 推播配對(app)
 
@@ -133,41 +132,41 @@ type UsagePush = { kind: "usage"; key: string; agent: string; threshold: number;
 type PushRequest = StatusPush | HostServicePush | TestPush | UsagePush;
 /// 排進佇列的推播:去掉配對密鑰原文(佇列只帶雜湊)。
 type KeylessPush<T> = T extends unknown ? Omit<T, "key"> : never;
-export type QueuedPushBody = KeylessPush<PushRequest>;
+/// 主機離線或恢復(排程與心跳觸發,不是 HTTP 請求):只在佇列開啟時入佇列。
+type PresencePush = { kind: "presence"; event: PresenceKind };
+export type QueuedPushBody = KeylessPush<PushRequest> | PresencePush;
 
-async function readPushRequest(request: Request): Promise<PushRequest> {
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MAX_PUSH_BODY_BYTES) {
-    throw new ApiError(413, "invalid_request", "Request body is too large.");
+/// 請求內容與選填的到期時間(Unix 秒;到期不屬於通知內容,不進佇列的 `push`)。
+type ParsedPush = { push: PushRequest; expiresAtSeconds: number | null };
+
+async function readPushRequest(request: Request): Promise<ParsedPush> {
+  const fields = await readLimitedJson(request, MAX_PUSH_BODY_BYTES);
+  const push =
+    fields.event === undefined
+      ? fields.status === "usage"
+        ? readUsagePush(fields)
+        : readStatusPush(fields)
+      : fields.event === "test"
+        ? readTestPush(fields)
+        : readHostServicePush(fields);
+  return { push, expiresAtSeconds: readExpiresAt(fields.expiresAt) };
+}
+
+/// 選填的到期時間(Unix 秒):正整數、不超過約西元 2100 年(擋掉誤送毫秒);沒帶回 null。
+function readExpiresAt(value: unknown): number | null {
+  if (value === undefined) {
+    return null;
   }
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw invalid("Request body must be JSON.");
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0 || value > MAX_UNIX_SECONDS) {
+    throw invalid("expiresAt must be a Unix timestamp in seconds.");
   }
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    throw invalid("Request body must be a JSON object.");
-  }
-  const fields = body as Record<string, unknown>;
-  if (fields.event === undefined) {
-    return fields.status === "usage" ? readUsagePush(fields) : readStatusPush(fields);
-  }
-  return fields.event === "test" ? readTestPush(fields) : readHostServicePush(fields);
+  return value;
 }
 
 /// 兩種推播共用：只接受白名單欄位，並驗證配對密鑰。
 function readPushKey(fields: Record<string, unknown>, allowedFields: Set<string>): string {
-  for (const field of Object.keys(fields)) {
-    if (!allowedFields.has(field)) {
-      throw invalid(`Unknown field: ${field}.`);
-    }
-  }
-  const key = requireString(fields, "key");
-  if (!HEX_64.test(key)) {
-    throw invalid("key must be 64 lowercase hex characters.");
-  }
-  return key;
+  rejectUnknownFields(fields, allowedFields);
+  return requireKey(fields);
 }
 
 function readStatusPush(fields: Record<string, unknown>): StatusPush {
@@ -212,7 +211,7 @@ function readUsagePush(fields: Record<string, unknown>): UsagePush {
   if (typeof threshold !== "number" || !USAGE_THRESHOLDS.has(threshold)) {
     throw invalid("threshold must be 80 or 95.");
   }
-  if (typeof resetsAt !== "number" || !Number.isSafeInteger(resetsAt) || resetsAt <= 0 || resetsAt > MAX_RESETS_AT) {
+  if (typeof resetsAt !== "number" || !Number.isSafeInteger(resetsAt) || resetsAt <= 0 || resetsAt > MAX_UNIX_SECONDS) {
     throw invalid("resetsAt must be a Unix timestamp in seconds.");
   }
   const group = fields.group === undefined ? null : fields.group;
@@ -282,14 +281,13 @@ async function exceedsRateLimit(env: Env, keyHash: string, now: number): Promise
 }
 
 /// POST /v1/push:Agent 狀態(需要你、完成、可能卡住、仍在等你)、主機服務事件或測試通知(#19)。
-/// 回傳是否真的轉給 APNs(種類不在配對偏好內、或事件 24 小時內送過時不轉)。
+/// 回傳是否真的轉給 APNs 或入佇列(種類不在偏好內、事件送過、已過期時不轉)。
 export async function sendPush(env: Env, request: Request): Promise<boolean> {
-  const push = await readPushRequest(request);
+  const { push, expiresAtSeconds } = await readPushRequest(request);
   const keyHash = await pairingKeyHash(push.key);
   const now = Date.now();
   const pairing = await requirePairing(env, keyHash);
-  // 不是錯誤：主機端不需要知道使用者的偏好。
-  // 測試通知是使用者剛按下去的，不看種類偏好。
+  // 不是錯誤:主機端不需要知道使用者的偏好。測試通知是使用者剛按下去的,不看種類偏好。
   let outgoing: PushRequest = push;
   if (push.kind !== "test") {
     const kind = kindOf(push);
@@ -302,13 +300,23 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
       outgoing = { ...push, longWork: true };
     }
   }
+  if (expiresAtSeconds !== null && expiresAtSeconds * 1000 <= now) {
+    return false;
+  }
   if (pushQueueEnabled(env)) {
-    // 入佇列:速率限制照舊在這裡擋;去重、每日上限與送出都由消費端做,失敗才會自動補送。
+    // 入佇列前先做唯讀預檢,結果與直接送一致;消費端仍會冪等地登記與扣則數。
+    if (await isAlreadyRegistered(env, outgoing, keyHash, pairing.member_id, now)) {
+      return false;
+    }
     if (await exceedsRateLimit(env, keyHash, now)) {
-      throw new ApiError(429, "rate_limited", "Too many notifications. Try again in a minute.");
+      throw rateLimited();
+    }
+    if (await hasReachedDailyLimit(env, pairing.member_id, now)) {
+      await noticeDailyLimit(env, pairing, keyHash, await dailyLimit(env, pairing.member_id), utcDay(now));
+      throw dailyLimitReached(now);
     }
     const { key: _key, ...queuedBody } = outgoing;
-    await enqueuePush(env, keyHash, queuedBody, now);
+    await enqueuePush(env, keyHash, queuedBody, now, expiresAtSeconds === null ? undefined : expiresAtSeconds * 1000);
     return true;
   }
   const reservation = await reserveDedup(env, push, keyHash, pairing.member_id, now);
@@ -317,9 +325,9 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
   }
   // 預留之後任何失敗都以例外結束,只在這裡統一還回去,重送才不會被當成送過。
   try {
-    // 只有真的要送 APNs 的才計入，偏好或去重擋下的不會擠掉「需要你」。
+    // 只有真的要送 APNs 的才計入,偏好或去重擋下的不會擠掉「需要你」。
     if (await exceedsRateLimit(env, keyHash, now)) {
-      throw new ApiError(429, "rate_limited", "Too many notifications. Try again in a minute.");
+      throw rateLimited();
     }
     const delivery = await deliverWithDailyLimit(env, pairing, keyHash, await apnsPayload(outgoing, keyHash, pairing.host_name), now);
     switch (delivery.outcome) {
@@ -330,11 +338,8 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
         }
         return true;
       case "limit_reached":
-        // 這組配對今天還沒通知過、而且開著「今日已達上限」時,補送一則(每組配對各自登記,別組配對到上限那一刻沒收到的,下次被擋時補收)。
         await noticeDailyLimit(env, pairing, keyHash, delivery.limit, delivery.day);
-        throw new ApiError(429, "daily_limit_reached", "Today's notification limit is reached. Try again after 00:00 UTC.", {
-          "retry-after": `${Math.ceil((nextUtcMidnight(now) - now) / 1000)}`,
-        });
+        throw dailyLimitReached(now);
       case "refused":
         if (delivery.tokenDead) {
           throw pairingRevoked();
@@ -347,8 +352,21 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
   }
 }
 
+function rateLimited(): ApiError {
+  return new ApiError(429, "rate_limited", "Too many notifications. Try again in a minute.");
+}
+
+function dailyLimitReached(now: number): ApiError {
+  return new ApiError(429, "daily_limit_reached", "Today's notification limit is reached. Try again after 00:00 UTC.", {
+    "retry-after": `${Math.ceil((nextUtcMidnight(now) - now) / 1000)}`,
+  });
+}
+
 /// 這則推播對應的種類代號。
-export function kindOf(push: KeylessPush<StatusPush | HostServicePush | UsagePush>): KindCode {
+export function kindOf(push: KeylessPush<StatusPush | HostServicePush | UsagePush> | PresencePush): KindCode {
+  if (push.kind === "presence") {
+    return push.event;
+  }
   return push.kind === "host_service" ? KIND.hostService : push.kind === "usage" ? KIND.usageAlert : push.status;
 }
 
@@ -413,6 +431,30 @@ export async function reserveDedup(env: Env, push: QueuedPushBody, keyHash: stri
     return reserveQueuePaused(env, keyHash, memberId, push.pane ?? "", now);
   }
   return NO_DEDUP;
+}
+
+/// `reserveDedup` 的唯讀版:這則推播現在是否已登記過(會被去重擋下);不寫入。
+export async function isAlreadyRegistered(env: Env, push: QueuedPushBody, keyHash: string, memberId: string, now: number): Promise<boolean> {
+  let found: unknown = null;
+  if (push.kind === "usage") {
+    found =
+      push.group === null
+        ? await env.DB.prepare("SELECT 1 FROM usage_alert_events WHERE member_id = ? AND agent = ? AND resets_at = ? AND threshold = ?")
+            .bind(memberId, push.agent, push.resetsAt, push.threshold)
+            .first()
+        : await env.DB.prepare("SELECT 1 FROM usage_alert_group_events WHERE member_id = ? AND agent = ? AND model_group = ? AND resets_at = ? AND threshold = ?")
+            .bind(memberId, push.agent, push.group, push.resetsAt, push.threshold)
+            .first();
+  } else if (push.kind === "host_service") {
+    found = await env.DB.prepare("SELECT 1 FROM host_service_push_events WHERE key_hash = ? AND event = ? AND version = ? AND sent_at > ?")
+      .bind(keyHash, push.event, push.version ?? "", now - HOST_SERVICE_DEDUP_MS)
+      .first();
+  } else if (push.kind === "status" && push.status === KIND.queuePaused) {
+    found = await env.DB.prepare("SELECT 1 FROM queue_paused_events WHERE key_hash = ? AND pane = ? AND sent_at > ?")
+      .bind(keyHash, push.pane ?? "", now - QUEUE_PAUSED_DEDUP_MS)
+      .first();
+  }
+  return found !== null;
 }
 
 /// 主機服務事件:24 小時內送過同一組 event＋version 時回 null。
@@ -520,6 +562,9 @@ export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostNam
   }
   if (push.kind === "test") {
     return testPayload(push, keyHash);
+  }
+  if (push.kind === "presence") {
+    return presencePayload(push.event, keyHash, hostName);
   }
   if (push.kind === "usage") {
     return usagePayload(push, keyHash, hostName);

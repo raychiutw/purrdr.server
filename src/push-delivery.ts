@@ -1,4 +1,4 @@
-import { apnsReason, DEAD_TOKEN_REASONS, deliverToApns, type ApnsTarget } from "./apns";
+import { deliverToApns, readApnsRefusal, type ApnsPriority, type ApnsRefusal, type ApnsTarget } from "./apns";
 import { dailyLimit, releaseDailyPush, reserveDailyPush, utcDay } from "./daily-limit";
 import type { Pairing } from "./pairing";
 
@@ -9,7 +9,7 @@ export type Delivery =
   /// 今天已達上限:沒預留、沒送。
   | { outcome: "limit_reached"; limit: number; day: string }
   /// APNs 拒絕:每日則數已還回;`tokenDead` 時配對已刪除。
-  | { outcome: "refused"; status: number; reason: string; tokenDead: boolean };
+  | ({ outcome: "refused" } & ApnsRefusal);
 
 /// 連不上 APNs 時先還回每日則數再把例外拋出。
 export async function deliverWithDailyLimit(env: Env, pairing: Pairing, keyHash: string, payload: Record<string, unknown>, now: number): Promise<Delivery> {
@@ -30,12 +30,8 @@ export async function deliverWithDailyLimit(env: Env, pairing: Pairing, keyHash:
     return { outcome: "sent", reservedCount, limit, day };
   }
   await releaseDailyPush(env, pairing.member_id, day);
-  const reason = await apnsReason(response);
-  const tokenDead = response.status === 410 || DEAD_TOKEN_REASONS.has(reason);
-  if (tokenDead) {
-    await env.DB.prepare("DELETE FROM push_pairings WHERE key_hash = ?").bind(keyHash).run();
-  }
-  return { outcome: "refused", status: response.status, reason, tokenDead };
+  const refusal = await readApnsRefusal(response, env.DB.prepare("DELETE FROM push_pairings WHERE key_hash = ?").bind(keyHash));
+  return { outcome: "refused", ...refusal };
 }
 
 /// Live Activity 權杖(#54):app 註冊、每支裝置一個。
@@ -43,7 +39,7 @@ export type ActivityTarget = ApnsTarget & { deviceId: string };
 
 /// 送一則 Live Activity 更新:不算每日則數(更新頻繁,有 Apple 自己的額度)、不重試(狀態以最新一次合成為準);
 /// 權杖失效就刪除;連不上 APNs 不拋錯。回傳有沒有送到。
-export async function deliverLiveActivity(env: Env, target: ActivityTarget, payload: Record<string, unknown>, priority: "5" | "10"): Promise<boolean> {
+export async function deliverLiveActivity(env: Env, target: ActivityTarget, payload: Record<string, unknown>, priority: ApnsPriority): Promise<boolean> {
   let response: Response;
   try {
     response = await deliverToApns(env, target, payload, { pushType: "liveactivity", priority });
@@ -53,9 +49,6 @@ export async function deliverLiveActivity(env: Env, target: ActivityTarget, payl
   if (response.ok) {
     return true;
   }
-  const reason = await apnsReason(response);
-  if (response.status === 410 || DEAD_TOKEN_REASONS.has(reason)) {
-    await env.DB.prepare("DELETE FROM live_activity_tokens WHERE device_id = ?").bind(target.deviceId).run();
-  }
+  await readApnsRefusal(response, env.DB.prepare("DELETE FROM live_activity_tokens WHERE device_id = ?").bind(target.deviceId));
   return false;
 }

@@ -1,4 +1,6 @@
+import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { signProviderToken } from "../src/apns";
 import { api, identityProviders, signInWithApple } from "./fakes";
 
 /// APNs 權杖固定 45 分(purrdr.server#53):簽發時間(iat)取整到 45 分，同一段內送出的權杖相同、跨段才換。
@@ -78,5 +80,21 @@ describe("APNs provider token 45 分一段", () => {
     await tokenSentAt(key, windowStart + WINDOW_MS);
 
     expect(identityProviders.apnsCalls.every((call) => call.providerTokenValid)).toBe(true);
+  });
+});
+
+describe("APNs provider token 決定性簽章", () => {
+  it("同一段簽兩次(模擬不同 isolate),整個 JWT 位元組相同", async () => {
+    const first = await signProviderToken(env, 1_800_000_000);
+    const second = await signProviderToken(env, 1_800_000_000);
+
+    expect(second).toBe(first);
+  });
+
+  it("跨段的權杖不同", async () => {
+    const current = await signProviderToken(env, 1_800_000_000);
+    const next = await signProviderToken(env, 1_800_000_000 + 45 * 60);
+
+    expect(next).not.toBe(current);
   });
 });
