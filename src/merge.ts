@@ -121,6 +121,11 @@ export async function mergeMembers(
          SELECT ?1, agent, resets_at, threshold, sent_at FROM usage_alert_events WHERE member_id = ?2`,
       ).bind(S, L),
       env.DB.prepare("DELETE FROM usage_alert_events WHERE member_id = ?").bind(L),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO usage_alert_group_events (member_id, agent, model_group, resets_at, threshold, sent_at)
+         SELECT ?1, agent, model_group, resets_at, threshold, sent_at FROM usage_alert_group_events WHERE member_id = ?2`,
+      ).bind(S, L),
+      env.DB.prepare("DELETE FROM usage_alert_group_events WHERE member_id = ?").bind(L),
       env.DB.prepare("UPDATE sessions SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("DELETE FROM members WHERE id = ?").bind(L),
     ]);

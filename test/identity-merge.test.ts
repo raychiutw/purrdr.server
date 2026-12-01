@@ -304,6 +304,11 @@ describe("確認合併 POST /v1/members/me/identities/merge", () => {
     await insertUsage(mine, 80);
     await insertUsage(mine, 95);
     await insertUsage(theirs, 80);
+    const insertGrouped = (memberId: string, group: string) =>
+      env.DB.prepare("INSERT INTO usage_alert_group_events (member_id, agent, model_group, resets_at, threshold, sent_at) VALUES (?, 'agy', ?, 1900000000, 80, 1)").bind(memberId, group).run();
+    await insertGrouped(mine, "gemini");
+    await insertGrouped(mine, "third-party");
+    await insertGrouped(theirs, "gemini");
 
     const merge = await api("POST", MERGE, { accessToken: me.body.accessToken, body: await googleCredential("google-user-1") });
 
@@ -318,6 +323,11 @@ describe("確認合併 POST /v1/members/me/identities/merge", () => {
       { member_id: survivor, threshold: 95 },
     ]);
     expect(await count("usage_alert_events", `member_id NOT IN (SELECT id FROM members)`)).toBe(0);
+    const grouped = await env.DB.prepare("SELECT member_id, model_group FROM usage_alert_group_events ORDER BY model_group").all();
+    expect(grouped.results).toEqual([
+      { member_id: survivor, model_group: "gemini" },
+      { member_id: survivor, model_group: "third-party" },
+    ]);
   });
 
   it("到期但狀態還是 active 的舊列不會擋合併(合併前先依時間修正)", async () => {
