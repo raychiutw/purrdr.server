@@ -218,6 +218,78 @@ describe("暫時失敗與重試", () => {
   });
 });
 
+/// 第一次執行符合 `statement` 的 SQL 時丟例外,之後照常。
+function failDatabaseOnce(statement: RegExp) {
+  const original = env.DB.prepare.bind(env.DB);
+  let failed = false;
+  vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+    if (!failed && statement.test(sql)) {
+      failed = true;
+      throw new Error("database unavailable");
+    }
+    return original(sql);
+  });
+}
+
+describe("重試只送一次(記錄與送出各步失敗)", () => {
+  it("送出前登記失敗:沒送出、交回佇列;重試後只送一次、扣一則", async () => {
+    enableQueue();
+    const { me, key } = await pairedWith(["blocked"]);
+    await push(blocked(key));
+    failDatabaseOnce(/INTO push_delivered_messages/);
+
+    const first = await consume(enqueued[0], { attempts: 1 });
+    const second = await consume(enqueued[0], { attempts: 2 });
+
+    expect(first.retried).not.toBeNull();
+    expect(second.acked).toBe(true);
+    expect(identityProviders.apnsCalls).toHaveLength(1);
+    expect(await sentToday(me.accessToken)).toBe(1);
+  });
+
+  it("送出後的收尾失敗:交回佇列,重試只 ack、不再送", async () => {
+    enableQueue();
+    const { me, key } = await pairedWith(["blocked"]);
+    await push(blocked(key));
+    failDatabaseOnce(/DELETE FROM push_delivery_failures/);
+
+    const first = await consume(enqueued[0], { attempts: 1 });
+    const second = await consume(enqueued[0], { attempts: 2 });
+
+    expect(first.retried).not.toBeNull();
+    expect(second.acked).toBe(true);
+    expect(identityProviders.apnsCalls).toHaveLength(1);
+    expect(await sentToday(me.accessToken)).toBe(1);
+  });
+
+  it("去重登記失敗:沒送出;重試後只送一次", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["host_service"]);
+    await push({ key, event: "host_service_update_available" });
+    failDatabaseOnce(/INTO host_service_push_events/);
+
+    const first = await consume(enqueued[0], { attempts: 1 });
+    const second = await consume(enqueued[0], { attempts: 2 });
+
+    expect(first.retried).not.toBeNull();
+    expect(second.acked).toBe(true);
+    expect(identityProviders.apnsCalls).toHaveLength(1);
+  });
+
+  it("APNs 失敗:登記還回,重試能送出;成功後同一則再來不重送", async () => {
+    enableQueue();
+    const { key } = await pairedWith(["blocked"]);
+    await push(blocked(key));
+    identityProviders.apnsReplies = [{ status: 503, reason: "ServiceUnavailable" }];
+
+    await consume(enqueued[0], { attempts: 1 });
+    await consume(enqueued[0], { attempts: 2 });
+    await consume(enqueued[0], { attempts: 3 });
+
+    expect(identityProviders.apnsCalls).toHaveLength(2);
+  });
+});
+
 describe("死信", () => {
   it("重試用盡(第 6 次投遞仍失敗):標成死信並記下原因,交回佇列進死信佇列", async () => {
     enableQueue();
