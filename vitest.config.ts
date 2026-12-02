@@ -56,6 +56,8 @@ export default defineConfig({
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations")),
+            // 正式環境開佇列;測試預設直接送，要測佇列的測試自己設 "true"。
+            PUSH_QUEUE_ENABLED: "false",
             APPLE_KEY_ID: "TESTKEY123",
             GOOGLE_CLIENT_IDS: "test-ios.apps.googleusercontent.com,test-android.apps.googleusercontent.com",
             APPLE_PRIVATE_KEY: keys.applePrivateKey,

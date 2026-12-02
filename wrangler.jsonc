@@ -17,8 +17,7 @@
       "migrations_dir": "migrations"
     }
   ],
-  // 推播投遞佇列(#52、ADR-0004):重試 5 次、間隔 30 秒,仍失敗進死信佇列。佇列要先建立(見 docs/backend.md),
-  // 建好之前 PUSH_QUEUE_ENABLED 保持 "false",推播請求照舊直接送 APNs。
+  // 推播投遞佇列(#52、ADR-0004):重試 5 次、間隔 30 秒,仍失敗進死信佇列。佇列要先建立(見 docs/backend.md)。
   "queues": {
     "producers": [{ "binding": "PUSH_QUEUE", "queue": "purrdr-push" }],
     "consumers": [{ "queue": "purrdr-push", "max_retries": 5, "retry_delay": 30, "dead_letter_queue": "purrdr-push-dlq" }]
@@ -28,8 +27,8 @@
     { "name": "IP_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }
   ],
   "vars": {
-    // 推播走佇列的開關(#52):"true" 才把 POST /v1/push 改成入佇列、由消費端送 APNs;預設 "false" 維持直接送。
-    "PUSH_QUEUE_ENABLED": "false",
+    // 推播走佇列的開關(#52、#55):"true" 入佇列、由消費端送 APNs;"false" 直接送。測試環境固定 "false"(vitest.config.ts)。
+    "PUSH_QUEUE_ENABLED": "true",
     // Sign in with Apple 的 client_id:原生 app 就是 bundle id(ID token 的 aud)。
     "APPLE_CLIENT_ID": "com.raychiu.purrdr",
     // Apple Developer Team ID(與 Xcode 專案的 DEVELOPMENT_TEAM 相同)。
