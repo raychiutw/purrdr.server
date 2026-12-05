@@ -355,7 +355,7 @@ TestFlight 的 beta app 連 stage 後台,資料與 production 完全分開(決�
 | 限流 namespace | `1001` | `1002` |
 | 部署 | 使用者手動 | 合併進 `master` 後 CI 自動(見下) |
 
-stage 的推播走 production APNs(TestFlight 的 build 用 production APNs;環境由 app 在註冊配對時帶 `environment`,後台不另外判斷),`APNS_KEY_ID` 等識別碼與 production 相同。後台是哪一個由 app 決定,主機服務照 app 傳入的 endpoint 送。
+stage 的推播走 production APNs(TestFlight 的 build 用 production APNs;環境由 app 在註冊配對時帶 `environment`,後台不另外判斷),bundle id、Team ID 等識別碼與 production 相同,但 stage 用自己的 Apple 金鑰「Purrdr Stage Key」(Key ID `LSSR4KKRU9`,同一把同時啟用 Sign in with Apple 與 APNs〔Sandbox & Production〕),所以 `env.stage` 的 `APPLE_KEY_ID`、`APNS_KEY_ID` 與 production 不同;`.p8` 只在建立時能下載一次,私鑰存在 stage 的 secret `APPLE_PRIVATE_KEY`、`APNS_PRIVATE_KEY`,不進 repo。後台是哪一個由 app 決定,主機服務照 app 傳入的 endpoint 送。
 
 ### 第一次建立(使用者親自做,代理不碰 Cloudflare 資源與 secret)
 
