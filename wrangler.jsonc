@@ -80,8 +80,8 @@
         {
           "binding": "DB",
           "database_name": "purrdr-stage",
-          // 建立 D1 之後換成真值(`wrangler d1 create purrdr-stage` 會印出)。
-          "database_id": "REPLACE_ME",
+          // `wrangler d1 create purrdr-stage` 印出的 ID(只是識別碼,單獨拿到不能做任何事)。
+          "database_id": "32677cdb-ca88-4ac8-b642-548f699ef396",
           "migrations_dir": "migrations"
         }
       ],
