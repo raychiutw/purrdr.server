@@ -2,6 +2,7 @@ import { findPairing, acceptsKind, type Pairing } from "./pairing";
 import { apnsPayload, kindOf, noticeDailyLimit, reserveDedup, type QueuedPushBody, type Reservation } from "./push";
 import { deliverWithDailyLimit } from "./push-delivery";
 import { KIND, type KindCode } from "./push-kinds";
+import { openPreview } from "./push-preview";
 import { PUSH_QUEUE_MAX_RETRIES, PUSH_QUEUE_RETRY_DELAY_SECONDS, type QueuedPush } from "./push-queue";
 
 /// 推播佇列的消費端(purrdr.server#52、purrdr.ios#ADR-0004)。佇列至少送一次,所以每則訊息都要冪等:
@@ -130,7 +131,8 @@ async function attemptDelivery(env: Env, queued: QueuedPush, body: QueuedPushBod
 }
 
 async function sendToApns(env: Env, queued: QueuedPush, body: QueuedPushBody, pairing: Pairing, now: number): Promise<Disposition> {
-  const delivery = await deliverWithDailyLimit(env, pairing, queued.keyHash, await apnsPayload(body, queued.keyHash, pairing.host_name), now);
+  const preview = await previewOf(env, body, queued.keyHash, pairing);
+  const delivery = await deliverWithDailyLimit(env, pairing, queued.keyHash, await apnsPayload(body, queued.keyHash, pairing.host_name, preview), now);
   switch (delivery.outcome) {
     case "sent":
       return { kind: "delivered", limitNotice: delivery.reservedCount === delivery.limit ? { limit: delivery.limit, day: delivery.day } : null };
@@ -146,6 +148,14 @@ async function sendToApns(env: Env, queued: QueuedPush, body: QueuedPushBody, pa
         reason: `APNs refused: ${delivery.status} ${delivery.reason}`.trim(),
       };
   }
+}
+
+/// 解開排隊時加密的預覽(#70)。使用者在排隊期間關掉 `include_preview`、或密文解不開(金鑰換過、被竄改),都退回固定文字,通知照送。
+async function previewOf(env: Env, body: QueuedPushBody, keyHash: string, pairing: Pairing): Promise<string | null> {
+  if (body.kind !== "status" || body.previewSealed === undefined || pairing.include_preview !== 1) {
+    return null;
+  }
+  return openPreview(env, keyHash, body.previewSealed);
 }
 
 /// 「今日已達上限」通知失敗不影響這則訊息的處置(已送出或已結案)。

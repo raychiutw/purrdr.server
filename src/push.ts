@@ -1,5 +1,5 @@
 import { sha256Hex } from "./identity";
-import { ApiError, HEX_64, invalid, readJson, readLimitedJson, rejectUnknownFields, requireKey, requireString } from "./http";
+import { ApiError, HEX_64, invalid, readJson, readLimitedJson, readOptionalBoolean, rejectUnknownFields, requireKey, requireString } from "./http";
 import { MAX_HOST_NAME_LENGTH, readIcon, readLabel } from "./host-label";
 import { legacyDeviceId, readDeviceIdentity } from "./push-devices";
 import { KIND, LEGACY_DEFAULT_KINDS, readKinds, type KindCode } from "./push-kinds";
@@ -9,6 +9,7 @@ import { acceptsKind, pairingKeyHash, pairingRevoked, requirePairing, type Pairi
 import { deliverWithDailyLimit } from "./push-delivery";
 import { presencePayload, type PresenceKind } from "./presence";
 import { enqueuePush, pushQueueEnabled } from "./push-queue";
+import { sealPreview } from "./push-preview";
 
 /// 推播(#29、purrdr.ios#ADR-0004、ADR-0007)。
 ///
@@ -22,7 +23,7 @@ const DEVICE_TOKEN = /^[0-9a-f]{64,200}$/;
 const PANE_ID = /^[A-Za-z0-9:_.-]{1,64}$/;
 const ENVIRONMENTS = new Set(["production", "sandbox"]);
 /// 外掛可以送的欄位;其他一律拒絕。
-const PUSH_FIELDS = new Set(["key", "workspace", "status", "pane", "tab", "workSeconds", "expiresAt"]);
+const PUSH_FIELDS = new Set(["key", "workspace", "status", "pane", "tab", "workSeconds", "expiresAt", "preview"]);
 /// 方案用量通知(#42)可以送的欄位:不帶 workspace、pane、tab。
 const USAGE_PUSH_FIELDS = new Set(["key", "status", "agent", "threshold", "resetsAt", "group", "expiresAt"]);
 const USAGE_AGENTS: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
@@ -36,6 +37,9 @@ const HOST_SERVICE_PUSH_FIELDS = new Set(["key", "event", "version", "expiresAt"
 /// 測試通知(#19):配對密鑰、事件名與選填的主機名稱，不收 version、pane 等任何其他欄位。
 const TEST_PUSH_FIELDS = new Set(["key", "event", "host_name", "expiresAt"]);
 const MAX_TAB_LENGTH = 100;
+/// 通知內文預覽(#70,最後回覆的開頭):最長字元數;只有「完成」「需要你」收。主機端會先截到約 60 字元。
+const MAX_PREVIEW_LENGTH = 100;
+const PREVIEW_STATUSES: ReadonlySet<string> = new Set([KIND.done, KIND.blocked]);
 /// 「長時間工作完成」的門檻(秒):固定寫在後台,使用者不能調(#40)。
 const LONG_WORK_SECONDS = 600;
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -75,6 +79,7 @@ export async function registerPairing(env: Env, memberId: string, request: Reque
   const kinds = body.kinds === undefined || body.kinds === null ? null : await readKinds(env, body.kinds, { skipDisabled: true });
   const hostName = readLabel(body.name, "name", MAX_HOST_NAME_LENGTH) ?? null;
   const icon = readIcon(body.icon) ?? null;
+  const includePreview = readOptionalBoolean(body.includePreview, "includePreview");
 
   const existing = await env.DB.prepare("SELECT member_id, device_id FROM push_pairings WHERE key_hash = ?")
     .bind(keyHash)
@@ -97,15 +102,17 @@ export async function registerPairing(env: Env, memberId: string, request: Reque
          revoked_at = NULL`,
     ).bind(deviceId, memberId, device.name, device.model, deviceToken, environment, now),
     env.DB.prepare(
-      `INSERT INTO push_pairings (id, member_id, device_id, key_hash, kinds, host_name, host_icon, host_icon_color, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ?6), ?7, ?8, ?9, ?10, ?10)
+      `INSERT INTO push_pairings (id, member_id, device_id, key_hash, kinds, host_name, host_icon, host_icon_color, include_preview, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ?6), ?7, ?8, ?9, COALESCE(?11, 0), ?10, ?10)
        ON CONFLICT (key_hash) DO UPDATE SET
          device_id = excluded.device_id, kinds = COALESCE(?5, push_pairings.kinds), updated_at = excluded.updated_at,
+         include_preview = COALESCE(?11, push_pairings.include_preview),
          host_name = COALESCE(?7, push_pairings.host_name),
          host_icon = COALESCE(?8, push_pairings.host_icon), host_icon_color = COALESCE(?9, push_pairings.host_icon_color)
        WHERE push_pairings.member_id = excluded.member_id`,
     ).bind(
       crypto.randomUUID(), memberId, deviceId, keyHash, kinds, JSON.stringify(LEGACY_DEFAULT_KINDS), hostName, icon?.symbol ?? null, icon?.color ?? null, now,
+      includePreview === undefined ? null : Number(includePreview),
     ),
     env.DB.prepare("DELETE FROM revoked_push_pairings WHERE key_hash = ?").bind(keyHash),
   ]);
@@ -123,7 +130,8 @@ export async function revokePairing(env: Env, memberId: string, keyHash: string)
 
 type PushStatus = typeof KIND.blocked | typeof KIND.done | typeof KIND.stuck | typeof KIND.reminder | typeof KIND.queuePaused;
 type HostServiceEvent = "host_service_update_available" | "host_service_updated" | "host_service_update_rolled_back";
-type StatusPush = { kind: "status"; key: string; workspace: string; status: PushStatus; pane: string | null; tab: string | null; workSeconds: number | null; longWork?: boolean };
+/// `preview`(#70)是對話內容:不存 D1、不寫 log;進佇列前換成加密的 `previewSealed`(明文 `preview` 不進佇列),見 `push-preview.ts`。
+type StatusPush = { kind: "status"; key: string; workspace: string; status: PushStatus; pane: string | null; tab: string | null; workSeconds: number | null; longWork?: boolean; preview?: string; previewSealed?: string };
 type HostServicePush = { kind: "host_service"; key: string; event: HostServiceEvent; version: string | null };
 /// 使用者在 app 帳號頁按「傳送測試通知」:不是配對的推播種類，不受偏好、去重影響。
 type TestPush = { kind: "test"; key: string; hostName: string | null };
@@ -186,7 +194,14 @@ function readStatusPush(fields: Record<string, unknown>): StatusPush {
   if (status === KIND.queuePaused && pane === null) {
     throw invalid("pane is required for queue_paused.");
   }
-  return { kind: "status", key, workspace, status, pane, tab: readOptionalLabel(fields.tab, "tab", MAX_TAB_LENGTH), workSeconds: readWorkSeconds(fields.workSeconds) };
+  if (fields.preview !== undefined && !PREVIEW_STATUSES.has(status)) {
+    throw invalid("preview is only allowed for done and blocked.");
+  }
+  const preview = readOptionalLabel(fields.preview, "preview", MAX_PREVIEW_LENGTH);
+  return {
+    kind: "status", key, workspace, status, pane, tab: readOptionalLabel(fields.tab, "tab", MAX_TAB_LENGTH), workSeconds: readWorkSeconds(fields.workSeconds),
+    ...(preview === null ? {} : { preview }),
+  };
 }
 
 /// 選填的工作秒數(`done` 事件,#40):非負整數;沒帶回 null,型別不對回 400。
@@ -303,6 +318,8 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
   if (expiresAtSeconds !== null && expiresAtSeconds * 1000 <= now) {
     return false;
   }
+  // 預覽只在這組配對開著 `include_preview` 時才用;關著就當沒帶。
+  const preview = pairing.include_preview === 1 && push.kind === "status" ? (push.preview ?? null) : null;
   if (pushQueueEnabled(env)) {
     // 入佇列前先做唯讀預檢,結果與直接送一致;消費端仍會冪等地登記與扣則數。
     if (await isAlreadyRegistered(env, outgoing, keyHash, pairing.member_id, now)) {
@@ -315,8 +332,7 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
       await noticeDailyLimit(env, pairing, keyHash, await dailyLimit(env, pairing.member_id), utcDay(now));
       throw dailyLimitReached(now);
     }
-    const { key: _key, ...queuedBody } = outgoing;
-    await enqueuePush(env, keyHash, queuedBody, now, expiresAtSeconds === null ? undefined : expiresAtSeconds * 1000);
+    await enqueuePush(env, keyHash, await queuedBodyOf(env, outgoing, keyHash, preview), now, expiresAtSeconds === null ? undefined : expiresAtSeconds * 1000);
     return true;
   }
   const reservation = await reserveDedup(env, push, keyHash, pairing.member_id, now);
@@ -329,7 +345,7 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
     if (await exceedsRateLimit(env, keyHash, now)) {
       throw rateLimited();
     }
-    const delivery = await deliverWithDailyLimit(env, pairing, keyHash, await apnsPayload(outgoing, keyHash, pairing.host_name), now);
+    const delivery = await deliverWithDailyLimit(env, pairing, keyHash, await apnsPayload(outgoing, keyHash, pairing.host_name, preview), now);
     switch (delivery.outcome) {
       case "sent":
         // 剛好是第 N 則:接著送一則「今日已達上限」通知(不計數、同一天只送一次)。
@@ -350,6 +366,16 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
     await reservation.release();
     throw error;
   }
+}
+
+/// 佇列拿到的內容:不含配對密鑰;預覽(對話內容)不以明文進佇列,有預覽時換成加密的 `previewSealed`(#70)。
+async function queuedBodyOf(env: Env, push: PushRequest, keyHash: string, preview: string | null): Promise<QueuedPushBody> {
+  const { key: _key, ...keyless } = push;
+  if (keyless.kind !== "status") {
+    return keyless;
+  }
+  const { preview: _preview, ...status } = keyless;
+  return preview === null ? status : { ...status, previewSealed: await sealPreview(env, keyHash, preview) };
 }
 
 function rateLimited(): ApiError {
@@ -556,7 +582,8 @@ const STATUS_ALERTS: Record<PushStatus, { locKey: string; fallbackLocKey?: strin
 
 /// APNs payload 由後台組：標題是 workspace 名稱，內文依狀態固定。
 /// 根層的 `pairing`(配對密鑰雜湊)與 `pane` 給 app 點通知時找主機與 Agent。
-export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostName: string | null = null): Promise<Record<string, unknown>> {
+/// `preview`(#70)只用於「完成」「需要你」:放進 `alert.body`,`loc-key` 保留作為備援。
+export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostName: string | null = null, preview: string | null = null): Promise<Record<string, unknown>> {
   if (push.kind === "host_service") {
     return hostServicePayload(push, keyHash, hostName);
   }
@@ -579,7 +606,7 @@ export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostNam
         : { title: push.workspace, "loc-key": alert.locKey, "loc-args": [push.tab] };
   return {
     aps: {
-      alert: { ...body, ...subtitleOf(hostName) },
+      alert: { ...body, ...subtitleOf(hostName), ...(preview === null ? {} : { body: preview }) },
       // 讓 app 的 Notification Service Extension 能改寫通知;同一配對同一 workspace 的通知疊在一起(不含主機名稱與 tab)。
       "mutable-content": 1,
       "thread-id": await sha256Hex(`${keyHash}\n${push.workspace}`),
