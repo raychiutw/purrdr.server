@@ -14,7 +14,7 @@ describe("註冊配對:種類以清單為準", () => {
 
     expect(registered.status).toBe(201);
     const read = await pairingsOf(me.accessToken);
-    expect(read.body.pairings).toEqual([{ keyHash: await hashOf(key), name: null, icon: null, kinds: ["done", "daily_limit_reached"] }]);
+    expect(read.body.pairings).toEqual([{ keyHash: await hashOf(key), name: null, icon: null, kinds: ["done", "daily_limit_reached"], includePreview: false }]);
   });
 
   it("未知的種類、不是陣列都回 400,什麼都不存", async () => {
@@ -142,8 +142,8 @@ describe("PATCH /v1/members/me/push-pairings/{keyHash}", () => {
     const changed = await patchPairing(me.accessToken, keyHash, { kinds: ["done", "stuck"], icon: { symbol: "server.rack", color: "#00AAFF" } });
 
     expect(renamed.status).toBe(200);
-    expect(renamed.body.pairing).toEqual({ keyHash, name: "New", icon: { symbol: "desktopcomputer", color: "red" }, kinds: ["blocked", "daily_limit_reached"] });
-    expect(changed.body.pairing).toEqual({ keyHash, name: "New", icon: { symbol: "server.rack", color: "#00AAFF" }, kinds: ["done", "stuck"] });
+    expect(renamed.body.pairing).toEqual({ keyHash, name: "New", icon: { symbol: "desktopcomputer", color: "red" }, kinds: ["blocked", "daily_limit_reached"], includePreview: false });
+    expect(changed.body.pairing).toEqual({ keyHash, name: "New", icon: { symbol: "server.rack", color: "#00AAFF" }, kinds: ["done", "stuck"], includePreview: false });
     // 改過的偏好真的影響推播。
     expect((await push({ key, workspace: "w", status: "done" })).body.delivered).toBe(true);
     expect((await push(blocked(key))).body.delivered).toBe(false);

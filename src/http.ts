@@ -48,6 +48,17 @@ export function requireString(body: Record<string, unknown>, field: string): str
   return value;
 }
 
+/// 選填的布林欄位:沒帶回 undefined,帶了但不是布林回 400。
+export function readOptionalBoolean(value: unknown, field: string): boolean | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "boolean") {
+    throw invalid(`${field} must be a boolean.`);
+  }
+  return value;
+}
+
 export function optionalString(body: Record<string, unknown>, field: string): string | undefined {
   const value = body[field];
   if (value === undefined || value === null) {

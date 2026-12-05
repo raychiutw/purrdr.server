@@ -9,6 +9,8 @@ export type Pairing = ApnsTarget & {
   kinds: string;
   host_name: string | null;
   limit_notified_day: string | null;
+  /// 1 = 這組配對的「完成」「需要你」帶最後回覆的開頭(#70);預設 0。
+  include_preview: number;
 };
 
 /// 配對密鑰(64 位小寫 hex = 32 bytes)的雜湊：那 32 bytes 的 SHA-256,小寫 hex。
@@ -23,7 +25,7 @@ export async function pairingKeyHash(key: string): Promise<string> {
 
 export async function findPairing(env: Env, keyHash: string): Promise<Pairing | null> {
   return env.DB.prepare(
-    `SELECT p.member_id, d.push_token AS device_token, d.push_environment AS environment, p.kinds, p.host_name, p.limit_notified_day
+    `SELECT p.member_id, d.push_token AS device_token, d.push_environment AS environment, p.kinds, p.host_name, p.limit_notified_day, p.include_preview
      FROM push_pairings p JOIN devices d ON d.id = p.device_id WHERE p.key_hash = ?`,
   )
     .bind(keyHash)

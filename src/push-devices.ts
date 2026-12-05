@@ -1,4 +1,4 @@
-import { ApiError, invalid, optionalString, readJson } from "./http";
+import { ApiError, invalid, optionalString, readJson, readOptionalBoolean } from "./http";
 import { iconView, MAX_HOST_NAME_LENGTH, readIcon, readLabel, type HostIcon } from "./host-label";
 import { activeKindCodes, readKinds, storedKinds } from "./push-kinds";
 
@@ -67,6 +67,7 @@ type PairingRow = {
   host_name: string | null;
   host_icon: string | null;
   host_icon_color: string | null;
+  include_preview: number;
 };
 /// 一組配對與它歸屬的裝置:`deviceId` 是對外的 id,`storedDeviceId` 是 devices.id(兩者只有遷移來的舊裝置不同)。
 type DevicePairing = {
@@ -79,6 +80,7 @@ type DevicePairing = {
   kinds: string;
   hostName: string | null;
   icon: HostIcon | null;
+  includePreview: boolean;
 };
 
 export type PushHostView = { keyHash: string; name: string | null; icon: HostIcon | null };
@@ -97,7 +99,7 @@ export type PushDeviceView = {
 /// 會員的所有配對與各自的裝置。裝置名稱與型號存在 devices,與配對一起查。
 async function pairingsOfMember(env: Env, memberId: string): Promise<DevicePairing[]> {
   const { results } = await env.DB.prepare(
-    `SELECT p.key_hash, p.updated_at, p.device_id, d.push_token, d.name, d.model, p.kinds, p.host_name, p.host_icon, p.host_icon_color
+    `SELECT p.key_hash, p.updated_at, p.device_id, d.push_token, d.name, d.model, p.kinds, p.host_name, p.host_icon, p.host_icon_color, p.include_preview
      FROM push_pairings p JOIN devices d ON d.id = p.device_id WHERE p.member_id = ?`,
   )
     .bind(memberId)
@@ -114,6 +116,7 @@ async function pairingsOfMember(env: Env, memberId: string): Promise<DevicePairi
       kinds: row.kinds,
       hostName: row.host_name,
       icon: iconView(row.host_icon, row.host_icon_color),
+      includePreview: row.include_preview === 1,
     })),
   );
 }
@@ -149,10 +152,10 @@ function hostOf(pairing: DevicePairing): PushHostView {
   return { keyHash: pairing.keyHash, name: pairing.hostName, icon: pairing.icon };
 }
 
-export type PushPairingView = { keyHash: string; name: string | null; icon: HostIcon | null; kinds: string[] };
+export type PushPairingView = { keyHash: string; name: string | null; icon: HostIcon | null; kinds: string[]; includePreview: boolean };
 
 function pairingView(pairing: DevicePairing, active: Set<string>): PushPairingView {
-  return { keyHash: pairing.keyHash, name: pairing.hostName, icon: pairing.icon, kinds: storedKinds(pairing.kinds, active) };
+  return { keyHash: pairing.keyHash, name: pairing.hostName, icon: pairing.icon, kinds: storedKinds(pairing.kinds, active), includePreview: pairing.includePreview };
 }
 
 /// GET /v1/members/me/push-pairings:會員的配對,每組帶名稱、圖示與目前開著的種類;`deviceId` 只回那支裝置的。
@@ -171,6 +174,7 @@ export async function updatePairing(env: Env, memberId: string, keyHash: string,
   const kinds = body.kinds === undefined ? undefined : await readKinds(env, body.kinds);
   const name = readLabel(body.name, "name", MAX_HOST_NAME_LENGTH);
   const icon = readIcon(body.icon);
+  const includePreview = readOptionalBoolean(body.includePreview, "includePreview");
   const sets: string[] = [];
   const values: unknown[] = [];
   if (kinds !== undefined) {
@@ -184,6 +188,10 @@ export async function updatePairing(env: Env, memberId: string, keyHash: string,
   if (icon !== undefined) {
     sets.push("host_icon = ?", "host_icon_color = ?");
     values.push(icon?.symbol ?? null, icon?.color ?? null);
+  }
+  if (includePreview !== undefined) {
+    sets.push("include_preview = ?");
+    values.push(Number(includePreview));
   }
   if (sets.length > 0) {
     sets.push("updated_at = ?");
