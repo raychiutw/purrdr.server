@@ -1,4 +1,4 @@
-/// 推播投遞佇列的訊息與生產端(purrdr.server#52、ADR-0004)。`PUSH_QUEUE_ENABLED` 為 "true" 時 `POST /v1/push` 改入佇列,消費端見 `push-consumer.ts`。
+/// 推播投遞佇列的訊息與生產端(purrdr.server#52、purrdr.ios#ADR-0004)。`PUSH_QUEUE_ENABLED` 為 "true" 時 `POST /v1/push` 改入佇列,消費端見 `push-consumer.ts`。
 
 /// 重試次數與間隔(秒):與 `wrangler.jsonc` 消費端設定一致;第 `MAX_RETRIES + 1` 次投遞仍失敗就進死信佇列。
 export const PUSH_QUEUE_MAX_RETRIES = 5;

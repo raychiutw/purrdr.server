@@ -5,7 +5,7 @@ import worker from "../src/index";
 import { api, identityProviders } from "./fakes";
 import { DEVICE_ID, hashOf, member, pairingKey, register } from "./push-kinds-support";
 
-/// 合併的即時動態(purrdr.server#54、ADR-0004 更新):主機服務回報每個 Agent 的狀態,後台合成一張(最多 5 列)推給 app 註冊的 Live Activity 權杖。
+/// 合併的即時動態(purrdr.server#54、purrdr.ios#ADR-0004 更新):主機服務回報每個 Agent 的狀態,後台合成一張(最多 5 列)推給 app 註冊的 Live Activity 權杖。
 /// 只看外部行為:HTTP 與 scheduled 入口進,假 APNs 的請求與 D1 狀態出。
 
 const MINUTE = 60_000;

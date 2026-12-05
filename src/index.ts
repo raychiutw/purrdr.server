@@ -35,7 +35,7 @@ import {
   signAccessToken,
 } from "./tokens";
 
-/// Purrdr 後台(ADR-0004、ADR-0007)。API 一覽見 docs/backend.md。
+/// Purrdr 後台(purrdr.ios#ADR-0004、ADR-0007)。API 一覽見 docs/backend.md。
 export default {
   async fetch(request, env): Promise<Response> {
     try {

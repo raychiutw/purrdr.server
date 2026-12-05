@@ -10,7 +10,7 @@ import { deliverWithDailyLimit } from "./push-delivery";
 import { presencePayload, type PresenceKind } from "./presence";
 import { enqueuePush, pushQueueEnabled } from "./push-queue";
 
-/// 推播(#29、ADR-0004、ADR-0007)。
+/// 推播(#29、purrdr.ios#ADR-0004、ADR-0007)。
 ///
 /// - app(會員)註冊推播配對：送配對密鑰的雜湊、APNs device token、環境與要收的種類。推播不需要 Purrdr Plus(#36),改成每個會員每個 UTC 日的上限。
 /// - 主機外掛在 Agent「需要你」或「完成」、主機服務在 Agent「可能卡住」或「仍在等你」時帶密鑰呼叫 `POST /v1/push`:後台算雜湊找到配對、每組密鑰限速、

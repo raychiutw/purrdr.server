@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { DAY, submitTransaction } from "./app-store";
 import { api, identityProviders, insertPairing, signInWithApple } from "./fakes";
 
-/// 推播(#29、ADR-0004):app 註冊推播配對(只送配對密鑰的雜湊),主機外掛帶密鑰呼叫 /v1/push,
+/// 推播(#29、purrdr.ios#ADR-0004):app 註冊推播配對(只送配對密鑰的雜湊),主機外掛帶密鑰呼叫 /v1/push,
 /// 後台確認會員有有效訂閱後轉給 APNs(這裡是 test/fakes.ts 的假 APNs 端點)。
 
 const DEVICE_TOKEN = "a1".repeat(32);

@@ -2,7 +2,7 @@ import { ApiError } from "./http";
 import type { ApnsTarget } from "./apns";
 import { activeKindCodes, storedKinds, type KindCode } from "./push-kinds";
 
-/// 推播配對:查詢、種類偏好與撤銷錯誤(ADR-0004)。
+/// 推播配對:查詢、種類偏好與撤銷錯誤(purrdr.ios#ADR-0004)。
 
 export type Pairing = ApnsTarget & {
   member_id: string;
