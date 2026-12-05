@@ -1,0 +1,76 @@
+name: Deploy stage
+
+# 合併進 master 後,測試通過就先對 stage 套 migration,再部署 stage(#62、ADR-0001)。
+# **production 不在這裡部署**:production 的 migration 與 deploy 一律由使用者手動(見 AGENTS.md「部署」)。
+#
+# 需要 GitHub environment `stage` 的兩個 secret(使用者親自設定,不進 repo):
+#   CLOUDFLARE_API_TOKEN   API token(權限:Workers Scripts、D1、Queues 編輯;Cloudflare 的權限是帳號層級,這把 token 技術上也能動 production,所以 environment 要限定只有 master 能部署)
+#   CLOUDFLARE_ACCOUNT_ID  Cloudflare 帳號 ID
+# 沒設 CLOUDFLARE_API_TOKEN、或 env.stage 的 database_id 還是 REPLACE_ME 時只警告、不部署(stage 還沒建好的期間不讓每次合併都紅燈)。
+# stage 的 Worker secrets 不在這裡設,用 `wrangler secret put --env stage` 由使用者做(見 docs/backend.md「stage 環境」)。
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一時間只部署一次,後面的排隊等前一個做完(不中斷進行中的 migration)。
+concurrency:
+  group: deploy-stage
+  cancel-in-progress: false
+
+jobs:
+  # 先跑與 PR 相同的型別檢查與測試,失敗就不部署。
+  ci:
+    name: 測試
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: 套 migration 並部署 stage
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: stage
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - id: guard
+        name: 檢查 stage 是否已建好
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::environment stage 沒有 CLOUDFLARE_API_TOKEN,略過部署(設定方式見 docs/backend.md「stage 環境」)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif grep -A4 '"purrdr-stage"' wrangler.jsonc | grep -q REPLACE_ME; then
+            echo "::warning::wrangler.jsonc 的 env.stage.database_id 還是 REPLACE_ME,略過部署(建好 D1 後填入)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.guard.outputs.ready == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - if: steps.guard.outputs.ready == 'true'
+        run: npm ci
+
+      # migration 先套:失敗就停在這一步,不部署新程式(migration 向後相容,見 ADR-0001)。
+      - name: 套用 migration 到 stage
+        if: steps.guard.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply purrdr-stage --env stage --remote
+
+      - name: 部署 stage
+        if: steps.guard.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy --env stage

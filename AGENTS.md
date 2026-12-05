@@ -4,7 +4,7 @@
 
 Purrdr 的後台：Cloudflare Worker + D1,負責會員登入、訂閱權限、推播轉送與主機同步(聊天與終端機不經過這裡)。從 app repo [`raychiutw/purrdr.ios`](https://github.com/raychiutw/purrdr.ios) 的 `backend/` 抽出(保留歷史),**公開 repo**。API、資料表與上線前設定見 [`docs/backend.md`](docs/backend.md)(`README.md` 只給第一次看到這個 repo 的人讀用途)。
 
-這個 repo 沒有自己的 ADR、行為規格與詞彙表，一律引用 app repo:
+這個 repo 只有部署環境(stage／production)自己的詞彙([`GLOSSARY.md`](GLOSSARY.md))與 ADR([`docs/adr/`](docs/adr),本 repo 自己編號);其他的 ADR、行為規格與詞彙一律引用 app repo:
 - 詞彙 [`GLOSSARY.md`](https://github.com/raychiutw/purrdr.ios/blob/master/GLOSSARY.md)
 - 決策 [`docs/adr/`](https://github.com/raychiutw/purrdr.ios/tree/master/docs/adr)(推播 ADR-0004、會員與訂閱 ADR-0007、改名 ADR-0009)
 - 後台的 issue 與 spec 開在本 repo 的 GitHub Issues。引用 app repo 的 issue 一律寫成 `raychiutw/purrdr.ios#<數字>`;抽出前的舊 commit 寫的 `#<數字>` 指 app repo。
@@ -27,7 +27,7 @@ CI(`.github/workflows/ci.yml`,PR 與推到 `master`):`npm ci`、`npm run typeche
 
 ## 部署
 
-**後台由使用者手動部署**(`npx wrangler d1 migrations apply purrdr --remote`、`npx wrangler deploy`),不會跟著 app 發布上線，CI 也不部署。Agent 不要執行 deploy、migration `--remote` 或 `wrangler secret`。
+**後台由使用者手動部署**(`npx wrangler d1 migrations apply purrdr --remote`、`npx wrangler deploy`),不會跟著 app 發布上線，Release 也不部署。**stage 環境例外**:合併進 `master` 後 CI(`.github/workflows/deploy-stage.yml`)自動對 stage 套 migration 並部署,見 [`docs/backend.md`](docs/backend.md)「stage 環境」與 [ADR-0001](docs/adr/0001-stage-environment.md);production 一律不自動。Agent 不要執行 deploy、migration `--remote` 或 `wrangler secret`(含 `--env stage`)。
 
 ## 版本與 Release
 

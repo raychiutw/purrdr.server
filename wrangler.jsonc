@@ -67,5 +67,50 @@
   //   APPLE_TOKEN_ENCRYPTION_KEY  加密 Sign in with Apple refresh token 的 AES-GCM 金鑰(base64 的 32 bytes)
   //   (選用)APP_STORE_API_KEY    沒設時 App Store Server API 查證回 502;型別宣告在 src/env.d.ts。App Store Server API 的 In-App Purchase 金鑰 .p8 的 PEM 全文(PKCS#8)
   //   (選用)GOOGLE_PLAY_SERVICE_ACCOUNT_KEY  Android 上線前可不設;型別宣告在 src/env.d.ts。Google Play Developer API 服務帳戶金鑰:下載的 JSON 金鑰檔全文(或只放 private_key 的 PEM)
-  "secrets": { "required": ["APPLE_PRIVATE_KEY", "ACCESS_TOKEN_SECRET", "APNS_PRIVATE_KEY", "APPLE_TOKEN_ENCRYPTION_KEY"] }
+  "secrets": { "required": ["APPLE_PRIVATE_KEY", "ACCESS_TOKEN_SECRET", "APNS_PRIVATE_KEY", "APPLE_TOKEN_ENCRYPTION_KEY"] },
+  // stage 環境(#60、ADR-0001):TestFlight 的 beta app 連的獨立後台,資料與 production 完全分開。
+  // bindings、vars、secrets 不會從上面繼承,這裡要整組各自宣告(其餘也明確寫出);scripts/tests/wrangler-stage.node-test.mjs 檢查兩邊不漂移;worker 名稱自動是 purrdr-backend-stage。
+  // 上線前要先建立 D1 與佇列、填 database_id、設定 secrets,步驟見 docs/backend.md「stage 環境」。
+  "env": {
+    "stage": {
+      "workers_dev": true,
+      "observability": { "enabled": true },
+      "triggers": { "crons": ["*/5 * * * *"] },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "purrdr-stage",
+          // 建立 D1 之後換成真值(`wrangler d1 create purrdr-stage` 會印出)。
+          "database_id": "REPLACE_ME",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "queues": {
+        "producers": [{ "binding": "PUSH_QUEUE", "queue": "purrdr-push-stage" }],
+        "consumers": [{ "queue": "purrdr-push-stage", "max_retries": 5, "retry_delay": 30, "dead_letter_queue": "purrdr-push-stage-dlq" }]
+      },
+      "ratelimits": [
+        { "name": "IP_RATE_LIMITER", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } }
+      ],
+      // 與 production 相同的識別碼:beta app 是同一個 bundle id,走 production APNs(TestFlight 用 production APNs)。
+      "vars": {
+        "PUSH_QUEUE_ENABLED": "true",
+        "APPLE_CLIENT_ID": "com.raychiu.purrdr",
+        "APPLE_TEAM_ID": "8Z6WVFJ574",
+        "APPLE_KEY_ID": "663SWUGMD9",
+        "GOOGLE_CLIENT_IDS": "1026000701769-rvh7oog9r0f8svhrf2bvpbqp0vcfskft.apps.googleusercontent.com",
+        "APPLE_ROOT_CERTIFICATES": "MIICQzCCAcmgAwIBAgIILcX8iNLFS5UwCgYIKoZIzj0EAwMwZzEbMBkGA1UEAwwSQXBwbGUgUm9vdCBDQSAtIEczMSYwJAYDVQQLDB1BcHBsZSBDZXJ0aWZpY2F0aW9uIEF1dGhvcml0eTETMBEGA1UECgwKQXBwbGUgSW5jLjELMAkGA1UEBhMCVVMwHhcNMTQwNDMwMTgxOTA2WhcNMzkwNDMwMTgxOTA2WjBnMRswGQYDVQQDDBJBcHBsZSBSb290IENBIC0gRzMxJjAkBgNVBAsMHUFwcGxlIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MRMwEQYDVQQKDApBcHBsZSBJbmMuMQswCQYDVQQGEwJVUzB2MBAGByqGSM49AgEGBSuBBAAiA2IABJjpLz1AcqTtkyJygRMc3RCV8cWjTnHcFBbZDuWmBSp3ZHtfTjjTuxxEtX/1H7YyYl3J6YRbTzBPEVoA/VhYDKX1DyxNB0cTddqXl5dvMVztK517IDvYuVTZXpmkOlEKMaNCMEAwHQYDVR0OBBYEFLuw3qFYM4iapIqZ3r6966/ayySrMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMDA2gAMGUCMQCD6cHEFl4aXTQY2e3v9GwOAEZLuN+yRhHFD/3meoyhpmvOwgPUnPWTxnS4at+qIxUCMG1mihDK1A3UT82NQz60imOlM27jbdoXt2QfyFMm+YhidDkLF1vLUagM6BgD56KyKA==",
+        "APP_STORE_APP_APPLE_ID": "6835416115",
+        "APNS_KEY_ID": "663SWUGMD9",
+        "APP_STORE_API_KEY_ID": "5UCMXA2DN8",
+        "APP_STORE_API_ISSUER_ID": "7c1b07e1-a6c0-4243-9686-70a7aee19642",
+        "GOOGLE_PLAY_PACKAGE_NAME": "REPLACE_ME",
+        "GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL": "REPLACE_ME",
+        "GOOGLE_PLAY_PRODUCT_IDS": "com.raychiu.purrdr.plus.monthly,com.raychiu.purrdr.plus.yearly",
+        "GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL": "REPLACE_ME",
+        "GOOGLE_PLAY_PUBSUB_AUDIENCE": "REPLACE_ME"
+      },
+      "secrets": { "required": ["APPLE_PRIVATE_KEY", "ACCESS_TOKEN_SECRET", "APNS_PRIVATE_KEY", "APPLE_TOKEN_ENCRYPTION_KEY"] }
+    }
+  }
 }

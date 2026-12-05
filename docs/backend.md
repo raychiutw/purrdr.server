@@ -342,6 +342,57 @@ token 已屬於另一個會員回 409 `subscription_in_use`(`details` 同 #25:�
 Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Store 的 `appAccountToken`),後台用它擋下被別人領走的購買。
 
 
+## stage 環境
+
+TestFlight 的 beta app 連 stage 後台,資料與 production 完全分開(決策見 [ADR-0001](adr/0001-stage-environment.md),名詞見 [`GLOSSARY.md`](../GLOSSARY.md))。`wrangler.jsonc` 的 `env.stage` 是一整組獨立宣告:bindings、vars、secrets 都**不會**從頂層繼承(其餘如 cron 也明確寫出,不依賴繼承規則),新增或修改頂層設定時要同步改 `env.stage`;`scripts/tests/wrangler-stage.node-test.mjs` 檢查兩邊的 vars、secrets 與 binding 有沒有漂移(`npm test` 會跑)。
+
+| 項目 | production | stage |
+|---|---|---|
+| Worker 名稱 | `purrdr-backend` | `purrdr-backend-stage` |
+| 網址 | `https://purrdr-backend.<子網域>.workers.dev` | `https://purrdr-backend-stage.<子網域>.workers.dev` |
+| D1 | `purrdr` | `purrdr-stage` |
+| 推播佇列 | `purrdr-push`、`purrdr-push-dlq` | `purrdr-push-stage`、`purrdr-push-stage-dlq` |
+| 限流 namespace | `1001` | `1002` |
+| 部署 | 使用者手動 | 合併進 `master` 後 CI 自動(見下) |
+
+stage 的推播走 production APNs(TestFlight 的 build 用 production APNs;環境由 app 在註冊配對時帶 `environment`,後台不另外判斷),`APNS_KEY_ID` 等識別碼與 production 相同。後台是哪一個由 app 決定,主機服務照 app 傳入的 endpoint 送。
+
+### 第一次建立(使用者親自做,代理不碰 Cloudflare 資源與 secret)
+
+```bash
+npx wrangler d1 create purrdr-stage                 # 把印出的 database_id 填進 wrangler.jsonc 的 env.stage.d1_databases
+npx wrangler queues create purrdr-push-stage
+npx wrangler queues create purrdr-push-stage-dlq
+npx wrangler d1 migrations apply purrdr-stage --env stage --remote
+# secrets:四個必填,值與 production 分開產生(尤其 ACCESS_TOKEN_SECRET,避免兩邊的權杖互通)
+npx wrangler secret put APPLE_PRIVATE_KEY --env stage < AuthKey_XXXX.p8
+openssl rand -base64 48 | npx wrangler secret put ACCESS_TOKEN_SECRET --env stage
+npx wrangler secret put APNS_PRIVATE_KEY --env stage < AuthKey_XXXX.p8
+openssl rand -base64 32 | npx wrangler secret put APPLE_TOKEN_ENCRYPTION_KEY --env stage
+npx wrangler deploy --env stage
+```
+
+選用的 `APP_STORE_API_KEY`、`GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` 想在 stage 驗證訂閱時再用 `--env stage` 設。App Store Server Notifications:Production 網址維持指向 production。TestFlight 的購買屬於 Sandbox 環境,想讓 stage 收到的話,把 App Store Connect 的 **Sandbox 伺服器網址**改指 stage(Production 與 Sandbox 本來就可分開設);不改的話 stage 的訂閱狀態只靠 app 提交的簽章交易。
+
+### 自動部署
+
+`.github/workflows/deploy-stage.yml`:合併進 `master`(或手動觸發)後,先跑與 PR 相同的型別檢查與測試,通過才對 stage 套 migration、再部署 stage。migration 失敗就停在那一步,不部署新程式。**production 不自動部署**,仍由使用者手動。
+
+使用者要在 GitHub 的 environment `stage` 設兩個 secret(不進 repo):
+
+| secret | 內容 |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | API token,權限:Workers Scripts、D1、Queues 編輯。Cloudflare 的權限是帳號層級,這把 token 技術上也能動 production,所以請照下面限定 environment 的部署分支 |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 帳號 ID |
+
+environment `stage` 要在 GitHub 設定 **Deployment branches 只允許 `master`**(含手動觸發的 `workflow_dispatch`,其他分支不能拿到這兩個 secret)。沒設 `CLOUDFLARE_API_TOKEN`、或 `env.stage` 的 `database_id` 還是 `REPLACE_ME` 時 workflow 只警告、不部署,所以 stage 還沒建好的期間合併不會紅燈。stage 的 Worker secrets(上面的 `wrangler secret put --env stage`)不由 CI 設。
+
+建好之後把 stage 網址回報給 app repo 的對應票(app 的 `BackendConfiguration.swift` 依 beta／正式 build 選網址)。
+
+### migration 規則
+
+stage 先於 production 套用同一批 `migrations/`,所以 migration 一律**向後相容**(expand/contract):加欄位、加表可以;改名或刪欄位要拆成兩個版本,先讓程式不再用、之後的 migration 才刪。這樣 stage 先上新 migration 時,線上 production 的舊程式仍能正常跑。
+
 ## 上線前要填的東西
 
 目前沒有真的 Cloudflare 帳號與金鑰，以下都是佔位符(`REPLACE_ME`),上線前由人工提供：
