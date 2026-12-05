@@ -9,7 +9,7 @@ TestFlight 的 beta app 要能試新版,又不能污染 production 的會員、�
 - migration 一律向後相容(expand/contract):stage 先上新 migration 時,production 的舊程式仍要能跑。
 - stage 的推播走 production APNs。TestFlight 的 build 使用 production APNs;APNs 環境本來就由 app 註冊配對時帶入(`environment`),後台程式不需要另外分支。
 - 後台是哪一個由 app 決定(beta build 連 stage、正式 build 連 production);主機服務照 app 傳入的 endpoint 送,不綁定。
-- 兩邊的 secrets 值分開產生,尤其 `ACCESS_TOKEN_SECRET`,避免 stage 簽的權杖在 production 也有效。
+- 兩邊的 secrets 值分開產生,尤其 `ACCESS_TOKEN_SECRET`,避免 stage 簽的權杖在 production 也有效。Apple 金鑰也分開:stage 用另一把「Purrdr Stage Key」(同時啟用 Sign in with Apple 與 APNs),`APPLE_KEY_ID`、`APNS_KEY_ID` 因此與 production 不同。
 
 ## 考慮過但不採用
 
