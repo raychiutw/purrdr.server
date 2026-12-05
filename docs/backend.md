@@ -344,7 +344,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 
 ## stage 環境
 
-TestFlight 的 beta app 連 stage 後台,資料與 production 完全分開(決策見 [ADR-0001](adr/0001-stage-environment.md),名詞見 [`GLOSSARY.md`](../GLOSSARY.md))。`wrangler.jsonc` 的 `env.stage` 是一整組獨立宣告:bindings、vars、secrets、cron 都**不會**從頂層繼承,新增或修改頂層設定時要同步改 `env.stage`。
+TestFlight 的 beta app 連 stage 後台,資料與 production 完全分開(決策見 [ADR-0001](adr/0001-stage-environment.md),名詞見 [`GLOSSARY.md`](../GLOSSARY.md))。`wrangler.jsonc` 的 `env.stage` 是一整組獨立宣告:bindings、vars、secrets 都**不會**從頂層繼承(其餘如 cron 也明確寫出,不依賴繼承規則),新增或修改頂層設定時要同步改 `env.stage`;`scripts/tests/wrangler-stage.node-test.mjs` 檢查兩邊的 vars、secrets 與 binding 有沒有漂移(`npm test` 會跑)。
 
 | 項目 | production | stage |
 |---|---|---|
@@ -372,7 +372,7 @@ openssl rand -base64 32 | npx wrangler secret put APPLE_TOKEN_ENCRYPTION_KEY --e
 npx wrangler deploy --env stage
 ```
 
-選用的 `APP_STORE_API_KEY`、`GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` 想在 stage 驗證訂閱時再用 `--env stage` 設。App Store Server Notifications 的網址在 App Store Connect 只能設一組(指向 production),stage 收不到這類通知;stage 的訂閱狀態只靠 app 提交的簽章交易。
+選用的 `APP_STORE_API_KEY`、`GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` 想在 stage 驗證訂閱時再用 `--env stage` 設。App Store Server Notifications:Production 網址維持指向 production。TestFlight 的購買屬於 Sandbox 環境,想讓 stage 收到的話,把 App Store Connect 的 **Sandbox 伺服器網址**改指 stage(Production 與 Sandbox 本來就可分開設);不改的話 stage 的訂閱狀態只靠 app 提交的簽章交易。
 
 ### 自動部署
 
@@ -382,10 +382,10 @@ npx wrangler deploy --env stage
 
 | secret | 內容 |
 |---|---|
-| `CLOUDFLARE_API_TOKEN` | 只給 stage 用的 API token,權限:Workers Scripts、D1、Queues 編輯 |
+| `CLOUDFLARE_API_TOKEN` | API token,權限:Workers Scripts、D1、Queues 編輯。Cloudflare 的權限是帳號層級,這把 token 技術上也能動 production,所以請照下面限定 environment 的部署分支 |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 帳號 ID |
 
-沒設 `CLOUDFLARE_API_TOKEN` 時 workflow 只警告、不部署,所以 stage 還沒建好的期間合併不會紅燈。stage 的 Worker secrets(上面的 `wrangler secret put --env stage`)不由 CI 設。
+environment `stage` 要在 GitHub 設定 **Deployment branches 只允許 `master`**(含手動觸發的 `workflow_dispatch`,其他分支不能拿到這兩個 secret)。沒設 `CLOUDFLARE_API_TOKEN`、或 `env.stage` 的 `database_id` 還是 `REPLACE_ME` 時 workflow 只警告、不部署,所以 stage 還沒建好的期間合併不會紅燈。stage 的 Worker secrets(上面的 `wrangler secret put --env stage`)不由 CI 設。
 
 建好之後把 stage 網址回報給 app repo 的對應票(app 的 `BackendConfiguration.swift` 依 beta／正式 build 選網址)。
 

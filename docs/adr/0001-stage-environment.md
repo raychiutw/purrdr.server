@@ -4,7 +4,7 @@ TestFlight 的 beta app 要能試新版,又不能污染 production 的會員、�
 
 ## 決定
 
-- `wrangler.jsonc` 新增 `env.stage`,宣告自己的 D1(`purrdr-stage`)、推播佇列、限流 namespace、vars、cron 與 secrets。Cloudflare 的 bindings、vars、secrets 與 triggers 都不會從頂層繼承,所以整組各自寫;新增頂層設定時要同步改 `env.stage`。
+- `wrangler.jsonc` 新增 `env.stage`,宣告自己的 D1(`purrdr-stage`)、推播佇列、限流 namespace、vars、cron 與 secrets。Cloudflare 的 bindings、vars、secrets 不會從頂層繼承,所以整組各自寫(cron、observability 等能繼承的也明確寫出,不依賴規則);新增頂層設定時要同步改 `env.stage`,`scripts/tests/wrangler-stage.node-test.mjs` 檢查兩邊的 vars、secrets、binding 沒有漂移。
 - 合併進 `master` 後 CI 先對 stage 套 migration,再部署 stage。**production 維持手動部署**,Release 也不部署。
 - migration 一律向後相容(expand/contract):stage 先上新 migration 時,production 的舊程式仍要能跑。
 - stage 的推播走 production APNs。TestFlight 的 build 使用 production APNs;APNs 環境本來就由 app 註冊配對時帶入(`environment`),後台程式不需要另外分支。
@@ -21,5 +21,6 @@ TestFlight 的 beta app 要能試新版,又不能污染 production 的會員、�
 ## 後果
 
 - 多一套要維護的資源與 secrets,第一次建立要使用者親自做(步驟見 `docs/backend.md`「stage 環境」);代理不碰 Cloudflare 資源與 secret。
-- Apple 的 App Store Server Notifications 在 App Store Connect 只能設一組網址(指向 production),stage 收不到這類通知,stage 的訂閱狀態只靠 app 提交的簽章交易。
-- `env.stage` 與頂層 vars 是兩份,可能漂移;改動時兩邊對照。
+- App Store Server Notifications 的 Production 與 Sandbox 網址可分開設:Production 維持指向 production;TestFlight 購買屬於 Sandbox,要讓 stage 收通知就把 Sandbox 網址改指 stage,不改則 stage 的訂閱狀態只靠 app 提交的簽章交易。
+- 部署用的 Cloudflare API token 權限是帳號層級,技術上也能動 production;GitHub environment `stage` 要限定只有 `master` 能部署,production 的自動部署靠「workflow 沒有任何 production 指令」維持。
+- `env.stage` 與頂層 vars 是兩份,可能漂移;由 node 測試把關 key 一致(值不比,因為 stage 與 production 有些值本來就可以不同)。
