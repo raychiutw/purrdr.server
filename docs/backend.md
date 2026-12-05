@@ -349,7 +349,7 @@ TestFlight 的 beta app 連 stage 後台,資料與 production 完全分開(決�
 | 項目 | production | stage |
 |---|---|---|
 | Worker 名稱 | `purrdr-backend` | `purrdr-backend-stage` |
-| 網址 | `https://purrdr-backend.lean-lean.workers.dev` | `https://purrdr-backend-stage.lean-lean.workers.dev` |
+| 網址 | `https://purrdr-backend.<子網域>.workers.dev` | `https://purrdr-backend-stage.<子網域>.workers.dev` |
 | D1 | `purrdr` | `purrdr-stage` |
 | 推播佇列 | `purrdr-push`、`purrdr-push-dlq` | `purrdr-push-stage`、`purrdr-push-stage-dlq` |
 | 限流 namespace | `1001` | `1002` |
