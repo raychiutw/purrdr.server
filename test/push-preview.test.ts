@@ -194,6 +194,39 @@ describe("推播佇列:預覽只以密文存在", () => {
   });
 });
 
+describe("投遞失敗與重試也不留預覽", () => {
+  it("APNs 暫時失敗:失敗紀錄與 log 沒有預覽,重試成功後仍送出 alert.body(blocked 也是)", async () => {
+    env.PUSH_QUEUE_ENABLED = "true";
+    const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "warn"), vi.spyOn(console, "error")];
+    const { key } = await paired({ includePreview: true });
+    await push({ ...blocked(key), preview: PREVIEW });
+    identityProviders.apnsReplies.push({ status: 503, reason: "ServiceUnavailable" });
+
+    const first = await consume(enqueued[0], "m-fail");
+    expect(first.retryMessages).toHaveLength(1);
+    const failures = await env.DB.prepare("SELECT * FROM push_delivery_failures").all();
+    expect(failures.results).toHaveLength(1);
+    expect(JSON.stringify(failures.results)).not.toContain(PREVIEW);
+
+    await consume(enqueued[0], "m-fail");
+    expect(identityProviders.apnsCalls.at(-1)!.payload.aps.alert.body).toBe(PREVIEW);
+    expect(identityProviders.apnsCalls.at(-1)!.payload.aps.alert["loc-key"]).toBe("An agent needs you.");
+    for (const spy of logs) {
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(PREVIEW);
+    }
+  });
+
+  it("「完成」關、「長時間工作完成」開:改送長時間版,同樣帶預覽", async () => {
+    const me = await member();
+    const key = pairingKey();
+    await register(me.accessToken, key, { kinds: ["long_work_done"], includePreview: true });
+    await push(done(key, { workSeconds: 900, preview: PREVIEW }));
+    const alert = identityProviders.apnsCalls[0]!.payload.aps.alert;
+    expect(alert["loc-key"]).toBe("An agent finished a long task.");
+    expect(alert.body).toBe(PREVIEW);
+  });
+});
+
 describe("不儲存、不記錄", () => {
   it("預覽不出現在 D1 任何資料表,也不出現在任何 log(佇列開或關)", async () => {
     const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "info"), vi.spyOn(console, "warn"), vi.spyOn(console, "error"), vi.spyOn(console, "debug")];
