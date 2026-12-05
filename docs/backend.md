@@ -374,6 +374,19 @@ npx wrangler deploy --env stage
 
 選用的 `APP_STORE_API_KEY`、`GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` 想在 stage 驗證訂閱時再用 `--env stage` 設。App Store Server Notifications 的網址在 App Store Connect 只能設一組(指向 production),stage 收不到這類通知;stage 的訂閱狀態只靠 app 提交的簽章交易。
 
+### 自動部署
+
+`.github/workflows/deploy-stage.yml`:合併進 `master`(或手動觸發)後,先跑與 PR 相同的型別檢查與測試,通過才對 stage 套 migration、再部署 stage。migration 失敗就停在那一步,不部署新程式。**production 不自動部署**,仍由使用者手動。
+
+使用者要在 GitHub 的 environment `stage` 設兩個 secret(不進 repo):
+
+| secret | 內容 |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | 只給 stage 用的 API token,權限:Workers Scripts、D1、Queues 編輯 |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 帳號 ID |
+
+沒設 `CLOUDFLARE_API_TOKEN` 時 workflow 只警告、不部署,所以 stage 還沒建好的期間合併不會紅燈。stage 的 Worker secrets(上面的 `wrangler secret put --env stage`)不由 CI 設。
+
 建好之後把 stage 網址回報給 app repo 的對應票(app 的 `BackendConfiguration.swift` 依 beta／正式 build 選網址)。
 
 ### migration 規則

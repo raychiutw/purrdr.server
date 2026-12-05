@@ -27,7 +27,7 @@ CI(`.github/workflows/ci.yml`,PR 與推到 `master`):`npm ci`、`npm run typeche
 
 ## 部署
 
-**後台由使用者手動部署**(`npx wrangler d1 migrations apply purrdr --remote`、`npx wrangler deploy`),不會跟著 app 發布上線，CI 也不部署。Agent 不要執行 deploy、migration `--remote` 或 `wrangler secret`。
+**後台由使用者手動部署**(`npx wrangler d1 migrations apply purrdr --remote`、`npx wrangler deploy`),不會跟著 app 發布上線，Release 也不部署。**stage 環境例外**:合併進 `master` 後 CI(`.github/workflows/deploy-stage.yml`)自動對 stage 套 migration 並部署,見 [`docs/backend.md`](docs/backend.md)「stage 環境」與 [ADR-0001](docs/adr/0001-stage-environment.md);production 一律不自動。Agent 不要執行 deploy、migration `--remote` 或 `wrangler secret`(含 `--env stage`)。
 
 ## 版本與 Release
 
