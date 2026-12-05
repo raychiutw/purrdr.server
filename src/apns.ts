@@ -2,7 +2,7 @@ import { p256 } from "@noble/curves/nist.js";
 import { base64url, importPKCS8 } from "jose";
 import { ApiError } from "./http";
 
-/// APNs 傳送(ADR-0004):provider token、送出、拒絕原因;`push.ts` 與 `presence.ts` 共用。
+/// APNs 傳送(purrdr.ios#ADR-0004):provider token、送出、拒絕原因;`push.ts` 與 `presence.ts` 共用。
 
 const APNS_ORIGINS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" } as const;
 /// APNs 表示「這個 token 不能再用」的回應：刪掉配對，讓外掛與 app 知道要重新配對。

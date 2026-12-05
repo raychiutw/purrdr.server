@@ -5,7 +5,7 @@ import worker from "../src/index";
 import { api, identityProviders } from "./fakes";
 import { blocked, hashOf, member, pairingKey, push, register } from "./push-kinds-support";
 
-/// 推播投遞佇列(purrdr.server#52、ADR-0004):POST /v1/push 在開關開啟時改入佇列,消費端送 APNs。
+/// 推播投遞佇列(purrdr.server#52、purrdr.ios#ADR-0004):POST /v1/push 在開關開啟時改入佇列,消費端送 APNs。
 /// 只看外部行為:HTTP 請求與佇列訊息進,假 APNs 的請求與 D1 狀態出。
 
 const QUEUE_NAME = "purrdr-push";

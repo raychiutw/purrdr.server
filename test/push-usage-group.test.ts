@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, identityProviders } from "./fakes";
 import { member, pairingKey, push, register } from "./push-kinds-support";
 
-/// Antigravity 與模型群組(purrdr.server#56、ADR-0023):去重鍵加選填的群組,沒帶群組的行為不變。
+/// Antigravity 與模型群組(purrdr.server#56、purrdr.host#ADR-0023):去重鍵加選填的群組,沒帶群組的行為不變。
 
 afterEach(() => {
   vi.restoreAllMocks();

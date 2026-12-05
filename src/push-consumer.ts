@@ -4,7 +4,7 @@ import { deliverWithDailyLimit } from "./push-delivery";
 import { KIND, type KindCode } from "./push-kinds";
 import { PUSH_QUEUE_MAX_RETRIES, PUSH_QUEUE_RETRY_DELAY_SECONDS, type QueuedPush } from "./push-queue";
 
-/// 推播佇列的消費端(purrdr.server#52、ADR-0004)。佇列至少送一次,所以每則訊息都要冪等:
+/// 推播佇列的消費端(purrdr.server#52、purrdr.ios#ADR-0004)。佇列至少送一次,所以每則訊息都要冪等:
 /// 送出前先登記訊息 id(claim),已登記的直接 ack;只有確定沒送出才釋放登記與去重、每日則數,重試只會送一次。
 
 const DELIVERED_RETENTION_MS = 24 * 60 * 60_000;

@@ -4,7 +4,7 @@ import type { ApnsPriority } from "./apns";
 import { deliverLiveActivity } from "./push-delivery";
 import { parseDeviceId } from "./tokens";
 
-/// 合併的即時動態(#54、ADR-0004 更新):一個會員一張、最多 5 列;不排佇列、不扣每日則數(每次送最新完整狀態,見 `docs/backend.md`)。
+/// 合併的即時動態(#54、purrdr.ios#ADR-0004 更新):一個會員一張、最多 5 列;不排佇列、不扣每日則數(每次送最新完整狀態,見 `docs/backend.md`)。
 
 export const MAX_ROWS = 5;
 const STATES = ["waiting", "running", "done"] as const;

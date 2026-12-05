@@ -1,4 +1,4 @@
-// Purrdr 後台(ADR-0004、ADR-0007、ADR-0009)。
+// Purrdr 後台(purrdr.ios#ADR-0004、ADR-0007、purrdr.ios#ADR-0009)。
 // 標成 REPLACE_ME 的值上線前要換成真值，清單見 docs/backend.md「上線前要填的東西」。
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
@@ -17,7 +17,7 @@
       "migrations_dir": "migrations"
     }
   ],
-  // 推播投遞佇列(#52、ADR-0004):重試 5 次、間隔 30 秒,仍失敗進死信佇列。佇列要先建立(見 docs/backend.md)。
+  // 推播投遞佇列(#52、purrdr.ios#ADR-0004):重試 5 次、間隔 30 秒,仍失敗進死信佇列。佇列要先建立(見 docs/backend.md)。
   "queues": {
     "producers": [{ "binding": "PUSH_QUEUE", "queue": "purrdr-push" }],
     "consumers": [{ "queue": "purrdr-push", "max_retries": 5, "retry_delay": 30, "dead_letter_queue": "purrdr-push-dlq" }]
