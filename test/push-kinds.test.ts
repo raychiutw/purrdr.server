@@ -42,27 +42,28 @@ describe("GET /v1/push-kinds", () => {
     expect((await api("GET", "/v1/push-kinds")).status).toBe(401);
   });
 
-  it("回種類清單(含 long_work_done、usage_alert、queue_paused、host_offline、host_recovered),依順序", async () => {
+  it("回種類清單(含 device_approval、long_work_done、usage_alert、queue_paused、host_offline、host_recovered),依順序", async () => {
     const me = await member();
 
     const response = await api("GET", "/v1/push-kinds", { accessToken: me.accessToken });
 
     expect(response.status).toBe(200);
     expect(response.body.kinds.map((kind: { code: string }) => kind.code)).toEqual([
-      "blocked", "done", "long_work_done", "stuck", "reminder", "host_service", "daily_limit_reached", "usage_alert", "queue_paused", "host_offline", "host_recovered",
+      "blocked", "done", "long_work_done", "stuck", "reminder", "host_service", "daily_limit_reached", "device_approval", "usage_alert", "queue_paused", "host_offline", "host_recovered",
     ]);
     expect(response.body.kinds[0]).toEqual({
       code: "blocked",
       name: { en: "Needs you", "zh-Hant": "需要你" },
       description: { en: "An agent is waiting for your reply or approval.", "zh-Hant": "Agent 在等你回覆或核准。" },
       defaultOn: true,
+      alwaysOn: false,
       transports: ["https", "ssh"],
       minServiceVersion: null,
       minPluginVersion: null,
       order: 10,
     });
     const defaults = Object.fromEntries(response.body.kinds.map((kind: { code: string; defaultOn: boolean }) => [kind.code, kind.defaultOn]));
-    expect(defaults).toEqual({ blocked: true, done: false, stuck: false, reminder: false, host_service: false, daily_limit_reached: true, long_work_done: false, usage_alert: true, queue_paused: true, host_offline: false, host_recovered: false });
+    expect(defaults).toEqual({ blocked: true, done: false, stuck: false, reminder: false, host_service: false, daily_limit_reached: true, device_approval: true, long_work_done: false, usage_alert: true, queue_paused: true, host_offline: false, host_recovered: false });
   });
 
   it("queue_paused、usage_alert 的名稱對齊票名", async () => {

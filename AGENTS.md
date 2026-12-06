@@ -6,7 +6,7 @@ Purrdr 的後台：Cloudflare Worker + D1,負責會員登入、訂閱權限、�
 
 三個 repo(app、host、server)各自定義自己的詞彙與 ADR、各自編號;跨 repo 引用 ADR 一律寫成 `<repo>#ADR-<編號>`(例如 `purrdr.ios#ADR-0004`),本 repo 的 ADR 不加前綴。
 - 詞彙 [`GLOSSARY.md`](GLOSSARY.md):後台自己的名詞(Purrdr 後台、推播配對、主機在線狀態、通知種類、通知裝置、會員、訂閱、部署環境)。app 的名詞見 app repo 的 [`GLOSSARY.md`](https://github.com/raychiutw/purrdr.ios/blob/master/GLOSSARY.md)
-- 決策 [`docs/adr/`](docs/adr):0001 stage 環境、0007 會員與訂閱、0016 推播主機名稱與通知種類、0017 主機在線心跳、0018 Relay 用 Durable Object、0019 中繼服務的存取控制與用量;新的 ADR 接下一個號(目前 0020)。app 的決策見 [`purrdr.ios/docs/adr/`](https://github.com/raychiutw/purrdr.ios/tree/master/docs/adr)(推播 `purrdr.ios#ADR-0004`、改名 `purrdr.ios#ADR-0009`)
+- 決策 [`docs/adr/`](docs/adr):0001 stage 環境、0007 會員與訂閱、0016 推播主機名稱與通知種類、0017 主機在線心跳、0018 Relay 用 Durable Object、0019 中繼服務的存取控制與用量、0020 新裝置核准推播是帳號層級;新的 ADR 接下一個號(目前 0021)。app 的決策見 [`purrdr.ios/docs/adr/`](https://github.com/raychiutw/purrdr.ios/tree/master/docs/adr)(推播 `purrdr.ios#ADR-0004`、改名 `purrdr.ios#ADR-0009`)
 - 後台的 issue 與 spec 開在本 repo 的 GitHub Issues。引用 app repo 的 issue 一律寫成 `raychiutw/purrdr.ios#<數字>`;抽出前的舊 commit 寫的 `#<數字>` 指 app repo。
 - 主機端(主機服務、主機外掛)在 [`raychiutw/purrdr.host`](https://github.com/raychiutw/purrdr.host)。
 
