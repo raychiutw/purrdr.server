@@ -62,7 +62,7 @@ async function consumeMessage(env: Env, message: Message<unknown>): Promise<void
   const pairing = await findPairing(env, queued.keyHash);
   const body = queued.push as QueuedPushBody;
   const kind = queuedKind(body);
-  if (pairing === null || !(kind === "test" || (await acceptsKind(env, pairing, kind)))) {
+  if (pairing === null || !(kind === "test" || kind === KIND.deviceApproval || (await acceptsKind(env, pairing, kind)))) {
     message.ack();
     return;
   }

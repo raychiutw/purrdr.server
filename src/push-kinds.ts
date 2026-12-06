@@ -40,6 +40,7 @@ export const KIND = {
   dailyLimitReached: "daily_limit_reached",
   hostOffline: "host_offline",
   hostRecovered: "host_recovered",
+  deviceApproval: "device_approval",
 } as const;
 export type KindCode = (typeof KIND)[keyof typeof KIND];
 

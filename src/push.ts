@@ -34,6 +34,8 @@ const USAGE_THRESHOLDS = new Set([80, 95]);
 const MAX_UNIX_SECONDS = 4_102_444_800;
 /// 主機服務事件可以送的欄位;與上面的狀態形狀互斥。
 const HOST_SERVICE_PUSH_FIELDS = new Set(["key", "event", "version", "expiresAt"]);
+/// 新裝置核准(#84):只有配對密鑰與選填的到期時間;驗證碼與新裝置名稱一律不收。
+const DEVICE_APPROVAL_PUSH_FIELDS = new Set(["key", "event", "expiresAt"]);
 /// 測試通知(#19):配對密鑰、事件名與選填的主機名稱，不收 version、pane 等任何其他欄位。
 const TEST_PUSH_FIELDS = new Set(["key", "event", "host_name", "expiresAt"]);
 const MAX_TAB_LENGTH = 100;
@@ -137,7 +139,9 @@ type HostServicePush = { kind: "host_service"; key: string; event: HostServiceEv
 type TestPush = { kind: "test"; key: string; hostName: string | null };
 /// 方案用量跨過門檻(#42):去重鍵 (會員, agent, resetsAt, threshold)。
 type UsagePush = { kind: "usage"; key: string; agent: string; threshold: number; resetsAt: number; group: string | null };
-type PushRequest = StatusPush | HostServicePush | TestPush | UsagePush;
+/// 已核准的裝置離線時,請它核准新裝置(#84、purrdr.ios#904):通用句,不帶驗證碼、新裝置名稱或 pane。
+type DeviceApprovalPush = { kind: "device_approval"; key: string };
+type PushRequest = StatusPush | HostServicePush | TestPush | UsagePush | DeviceApprovalPush;
 /// 排進佇列的推播:去掉配對密鑰原文(佇列只帶雜湊)。
 type KeylessPush<T> = T extends unknown ? Omit<T, "key"> : never;
 /// 主機離線或恢復(排程與心跳觸發,不是 HTTP 請求):只在佇列開啟時入佇列。
@@ -156,7 +160,9 @@ async function readPushRequest(request: Request): Promise<ParsedPush> {
         : readStatusPush(fields)
       : fields.event === "test"
         ? readTestPush(fields)
-        : readHostServicePush(fields);
+        : fields.event === KIND.deviceApproval
+          ? readDeviceApprovalPush(fields)
+          : readHostServicePush(fields);
   return { push, expiresAtSeconds: readExpiresAt(fields.expiresAt) };
 }
 
@@ -236,6 +242,10 @@ function readUsagePush(fields: Record<string, unknown>): UsagePush {
   return { kind: "usage", key, agent, threshold, resetsAt, group };
 }
 
+function readDeviceApprovalPush(fields: Record<string, unknown>): DeviceApprovalPush {
+  return { kind: "device_approval", key: readPushKey(fields, DEVICE_APPROVAL_PUSH_FIELDS) };
+}
+
 function readTestPush(fields: Record<string, unknown>): TestPush {
   const key = readPushKey(fields, TEST_PUSH_FIELDS);
   return { kind: "test", key, hostName: readOptionalLabel(fields.host_name, "host_name", MAX_HOST_NAME_LENGTH) };
@@ -304,7 +314,7 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
   const pairing = await requirePairing(env, keyHash);
   // 不是錯誤:主機端不需要知道使用者的偏好。測試通知是使用者剛按下去的,不看種類偏好。
   let outgoing: PushRequest = push;
-  if (push.kind !== "test") {
+  if (push.kind !== "test" && push.kind !== "device_approval") {
     const kind = kindOf(push);
     if (!(await acceptsKind(env, pairing, kind))) {
       // 「完成」沒開,但工作超過門檻而且開了「長時間工作完成」:改送那一則(「完成」開著時照常送「完成」,不重複)。
@@ -389,9 +399,12 @@ function dailyLimitReached(now: number): ApiError {
 }
 
 /// 這則推播對應的種類代號。
-export function kindOf(push: KeylessPush<StatusPush | HostServicePush | UsagePush> | PresencePush): KindCode {
+export function kindOf(push: KeylessPush<StatusPush | HostServicePush | UsagePush | DeviceApprovalPush> | PresencePush): KindCode {
   if (push.kind === "presence") {
     return push.event;
+  }
+  if (push.kind === "device_approval") {
+    return KIND.deviceApproval;
   }
   return push.kind === "host_service" ? KIND.hostService : push.kind === "usage" ? KIND.usageAlert : push.status;
 }
@@ -596,6 +609,9 @@ export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostNam
   if (push.kind === "usage") {
     return usagePayload(push, keyHash, hostName);
   }
+  if (push.kind === "device_approval") {
+    return deviceApprovalPayload(keyHash, hostName);
+  }
   const alert = push.longWork === true ? { ...STATUS_ALERTS.done, locKey: LONG_WORK_LOC_KEY } : STATUS_ALERTS[push.status];
   // 佇列暫停:標題只放 workspace,Tab 名稱以 loc-args 帶進內文;沒有 Tab 用後備字串。
   const body =
@@ -637,6 +653,20 @@ function testPayload(push: KeylessPush<TestPush>, keyHash: string): Record<strin
     },
     pairing: keyHash,
     event: "test",
+  };
+}
+
+/// 新裝置核准:time-sensitive(安全相關提醒),通用句不帶驗證碼與新裝置名稱;根層 `pairing` 與 `event`,點擊路由由 app 依 `event` 處理,不帶 pane、status、category。
+function deviceApprovalPayload(keyHash: string, hostName: string | null): Record<string, unknown> {
+  return {
+    aps: {
+      alert: { "title-loc-key": "New device request", "loc-key": "A new device wants to join your host.", ...subtitleOf(hostName) },
+      sound: "default",
+      "interruption-level": "time-sensitive",
+      "mutable-content": 1,
+    },
+    pairing: keyHash,
+    event: KIND.deviceApproval,
   };
 }
 
