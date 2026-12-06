@@ -93,8 +93,10 @@ describe("計數與回報", () => {
   });
 
   it("有 app 連線時每分鐘持續回報(讓後台的連線裝置數保持新鮮),送完 0 則也會再排下一次", async () => {
-    const { app } = await pair();
+    const { host, app } = await pair();
     app.send(bytes(1));
+    // 等訊息送達主機才觸發回報,否則第一次回報可能先於計數(競爭條件)。
+    await host.frame(1);
 
     expect(await alarm()).toBe(true);
     expect(await alarm()).toBe(true);
@@ -173,7 +175,14 @@ describe("計數與回報", () => {
 });
 
 describe("額度用完", () => {
-  const NOON = Date.UTC(2026, 11, 6, 13, 0, 0);
+  // 以執行當天的 UTC 日為基準(不寫死日期,否則跨日後測試會失敗);在測試開始時才取,不在收集階段取。
+  const DAY = 24 * 60 * 60 * 1000;
+  let TODAY = 0;
+  let NOON = 0;
+  beforeEach(() => {
+    TODAY = Math.floor(Date.now() / DAY) * DAY;
+    NOON = TODAY + 13 * 60 * 60 * 1000;
+  });
 
   it("後台回報剩餘額度為 0:所有連線以 4429 關閉;新連線被拒 429 relay_quota_exhausted 並帶到 UTC 0:00 的 Retry-After", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOON);
@@ -209,7 +218,9 @@ describe("額度用完", () => {
     app.send(bytes(1));
     backend.remaining = 0;
     await alarm();
-    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 7, 0, 0, 0));
+    // 隔天後台會給新的額度;之後若還有排程中的回報,拿到的是新額度,不會再把房間鎖起來。
+    backend.remaining = 100_000;
+    vi.spyOn(Date, "now").mockReturnValue(TODAY + DAY);
 
     const again = await connect(await ticket({ role: "host" }));
 
@@ -222,7 +233,7 @@ describe("額度用完", () => {
     app.send(bytes(1));
     backend.remaining = 0;
     await alarm();
-    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 6, 23, 59, 59));
+    vi.spyOn(Date, "now").mockReturnValue(TODAY + DAY - 1000);
 
     const refused = await connect(await ticket({ role: "host" }));
 
