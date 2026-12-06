@@ -16,5 +16,9 @@ declare namespace Cloudflare {
     TEST_APP_STORE_API_PUBLIC_JWK: string;
     /** 測試用 Google Play 服務帳戶金鑰的公鑰(JWK JSON),假 Google token 端點用來驗 assertion。 */
     TEST_GOOGLE_PLAY_PUBLIC_JWK: string;
+    /** 測試用中繼憑證金鑰的公鑰(JWK JSON),測試用它驗證後台簽出的憑證(模擬中繼服務)。 */
+    TEST_RELAY_TICKET_PUBLIC_JWK: string;
+    /** 中繼憑證簽章私鑰(選用 secret;測試時由 vitest.config.ts 注入,個別測試可暫時清掉驗證 503)。 */
+    RELAY_TICKET_PRIVATE_KEY?: string;
   }
 }
