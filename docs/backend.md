@@ -40,6 +40,10 @@ npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configurat
 | `POST /v1/members/me/subscription/google-play` | 存取權杖 | Android app 提交 Google Play 購買。body `{ purchaseToken, productId }`。後台向 Google 查證後寫入訂閱,回 `{ subscription }`(`store: "google_play"`)。商品不在白名單或 Google 查不到回 400 `invalid_purchase`;Google 連不上回 502 `store_unavailable`;token 屬於其他會員回 409 `subscription_in_use`(同 App Store,帶 `error.details`);會員已有另一個有效訂閱(任一商店)回 409 `subscription_already_active`。見下方「Google Play 串接」 |
 | `POST /v1/members/me/subscription/transfer` | 存取權杖 | 把屬於其他會員的 App Store 訂閱轉給目前會員。body `{ signedTransaction }`。回 `{ subscription, appAccountTokenUpdated }`,見「訂閱轉移」 |
 | `POST /v1/members/me/hosts/sync` | 存取權杖 | 主機同步(要有效的 Purrdr Plus)。body `{ changes: [...] }`,回 `{ hosts: [...], deletedHostIds: [...] }`,見下方「主機同步」 |
+| `POST /v1/members/me/relay-pairings` | 存取權杖 | 註冊中繼配對(#75、ADR-0019):body `{ keyHash, name? }`(`keyHash` 是主機上那把金鑰 32 bytes 的 SHA-256,小寫 hex)。只有營運者已開通的會員能註冊(未開通 403 `relay_not_enabled`)。回 201 `{ registered: true }`;重複註冊房間 id 不變。金鑰屬於別的會員 409 `relay_pairing_in_use`;撤銷過的金鑰 409 `relay_pairing_revoked`(要換新金鑰) |
+| `DELETE /v1/members/me/relay-pairings/{keyHash}` | 存取權杖 | 撤銷自己的中繼配對(冪等,回 204;不是自己的或不存在也回 204)。撤銷後那把金鑰領不到憑證 |
+| `POST /v1/members/me/relay-tickets` | 存取權杖 | app 領中繼憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己、沒撤銷的裝置)。回 `{ ticket, expiresAt }`;憑證 2 分鐘到期,只放匿名 id、房間 id、角色 `app`、裝置代號與時間。錯誤碼見下表 |
+| `POST /v1/relay/host-ticket` | 中繼配對金鑰 | 主機服務領中繼憑證:body `{ key }`(金鑰 64 位小寫 hex)。回 `{ ticket, expiresAt }`,角色 `host`。不受裝置數上限影響 |
 | `POST /v1/members/me/push-pairings` | 存取權杖 | 註冊推播配對(不需要 Plus,#36)。body `{ keyHash, platform: "apns", deviceToken, environment: "production"\|"sandbox", deviceId?, deviceName?, model?, kinds?, name?, icon?, includePreview? }`;`kinds` 是要收的推播種類代號陣列,以 `GET /v1/push-kinds` 的清單為準(未知的代號 400 `invalid_request`;已知但已停用的代號略過、其餘照存,仍回 201,舊 app 的註冊不會因此整個失敗;PATCH 帶已停用的代號仍 400);舊版 app 新配對沒帶 `kinds` 時收 `blocked` 與 `daily_limit_reached`(維持只收「需要你」,上限通知本來就會收到)。`name`(#39,電腦名稱,規則同 `host_name`:控制字元換成空白、頭尾修掉、剩下空的當成沒帶,最長 64 字元)與 `icon: { symbol, color }`(主機圖示:`symbol` 是 SF Symbol 代號,字母、數字與 `.`,1～64 字元;`color` 是 `#RRGGBB` 或短名稱,字母開頭加字母數字,最長 32 字元,例如 `blue`;兩個都要)都選填,不帶不動原值;不存位址、IP 或任何連線資訊。同一個 `keyHash` 再送一次是更新(APNs token 輪替、改偏好;沒帶 `kinds`／`name`／`icon` 保留原本的)。裝置欄位見下方「通知裝置」。`includePreview`(#70)布林,沒帶保留原值(新配對預設 false),不是布林 400,見「通知預覽」。回 201 |
 | `GET /v1/push-kinds` | 存取權杖 | 通知種類清單(#39、ADR-0016)。回 `{ kinds: [{ code, name: { en, "zh-Hant" }, description: { en, "zh-Hant" }, defaultOn, transports, minServiceVersion, minPluginVersion, order }] }`,依 `order`、不含停用的種類;`transports` 是適用的連線方式(`https`／`ssh`),`minServiceVersion`／`minPluginVersion` 是需要的主機服務／主機外掛最低版本(`null` = 不限)。第一版:`blocked`、`done`、`long_work_done`(長時間工作完成,#40,預設關,`order` 25,`minPluginVersion` `0.3.0`、`minServiceVersion` `0.16.0`)、`stuck`、`reminder`、`host_service`、`daily_limit_reached`(今日已達上限)、`usage_alert`(方案用量,#42,預設開,`order` 70)、`queue_paused`(佇列暫停,#41,預設開、只有 `https`、`minServiceVersion` `0.16.0`,`order` 75)、`host_offline`(主機離線,`order` 80)、`host_recovered`(主機已恢復,`order` 90;這兩種預設關、只有 `https`、`minServiceVersion` 是 `0.16.0`,#43) |
 | `GET /v1/members/me/push-pairings?deviceId=` | 存取權杖 | 配對清單(#39)。回 `{ pairings: [{ keyHash, name, icon: { symbol, color }\|null, kinds, includePreview }] }`,`kinds` 是目前開著的種類;帶 `deviceId`(UUID,不合 400)只回那支裝置的,不帶回會員全部;只看得到自己的。不需要訂閱 |
@@ -112,6 +116,13 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 | 410 | `pairing_revoked` | APNs 說 device token 已失效(`Unregistered`、`BadDeviceToken`、`DeviceTokenNotForTopic`);配對已刪除 |
 | 413 | `invalid_request` | 推播請求 body 超過 2 KB |
 | 429 | `rate_limited` | 同一個 IP(`CF-Connecting-IP`)60 秒內超過 60 次(帶 `Retry-After` 秒數;App Store 通知不限流),或推播的這組配對密鑰一分鐘內超過 10 則 |
+| 400 | `invalid_request` | 發中繼憑證的 body 缺欄位或格式不對(`key`、`keyHash` 要 64 位小寫 hex,`deviceId` 要合法) |
+| 401 | `relay_pairing_invalid` | 主機服務領憑證時,中繼配對金鑰不認得或已撤銷(app 端是 404,同一個代碼) |
+| 403 | `relay_not_enabled` | 這位會員沒有開通 Relay Mode(營運者開通,見「中繼開通」);app 收到後隱藏「中繼模式」 |
+| 404 | `device_not_found` | 發 app 憑證時 `deviceId` 不是自己的、已撤銷或不存在 |
+| 409 | `relay_device_limit` | 這台主機已有 3 支 app 裝置在連線(依中繼服務最近的回報;同一支裝置重連不算) |
+| 429 | `relay_quota_exhausted` | 今天(UTC)的中繼入站訊息數已達上限(`daily_relay_limit`,預設 100,000;0 = 停用);帶 `Retry-After`(到下一個 UTC 0:00 的秒數) |
+| 503 | `relay_unavailable` | 後台沒設中繼憑證簽章金鑰(secret `RELAY_TICKET_PRIVATE_KEY`);Relay Mode 上線前的預設狀態 |
 | 429 | `daily_limit_reached` | 這個會員今天(UTC)的推播已達每日上限(預設 100,會員欄位 `daily_push_limit` 可調);帶 `Retry-After`(到下一個 UTC 0:00 的秒數)。UTC 0:00 後恢復 |
 | 502 | `apns_failed` | APNs 拒絕或連不上(配對保留) |
 | 409 | `merge_required` | 連結時身分屬於另一個會員;`error.details` 是合併摘要,確認後改呼叫 `POST /v1/members/me/identities/merge` |
@@ -262,6 +273,19 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 - **Apple refresh token**(#3):`identities.apple_refresh_token` 以 AES-GCM 加密(金鑰 secret `APPLE_TOKEN_ENCRYPTION_KEY`,身分的 subject 當 AAD),存 base64(IV ‖ 密文);只在撤銷時解密，解不開(金鑰換過、資料壞掉)視同沒有權杖。更換金鑰會讓既有權杖無法撤銷(之後重新登入時會存新的)。
 - **刪除會員**:先撤銷 Sign in with Apple 權杖(Apple 回 200 或 400 都算完成),成功才刪資料;刪除靠 foreign key 的 `ON DELETE CASCADE`。Apple 訂閱不會因此取消，由 app 提醒使用者自行取消。
 
+### 中繼憑證簽章金鑰(#75)
+
+後台用 ES256(P-256)私鑰簽 2 分鐘的中繼憑證,中繼服務只拿公鑰驗簽名。私鑰是選用 secret `RELAY_TICKET_PRIVATE_KEY`(沒設時發憑證回 503 `relay_unavailable`,不影響其他功能,所以不列進 `secrets.required`,stage 自動部署不會因此失敗)。由使用者執行,私鑰不進 repo、文件或記錄:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out relay-ticket.pem
+npx wrangler secret put RELAY_TICKET_PRIVATE_KEY < relay-ticket.pem          # production
+npx wrangler secret put RELAY_TICKET_PRIVATE_KEY --env stage < relay-ticket.pem   # stage(可用另一把)
+openssl pkey -in relay-ticket.pem -pubout                                    # 公鑰,給中繼服務設定(#77)
+```
+
+設完把 `relay-ticket.pem` 備份到安全的地方後刪除本機檔案。更換金鑰後,舊憑證最多 2 分鐘內失效,中繼服務要同時換公鑰。
+
 ### 中繼開通(#66、ADR-0019)
 
 Relay Mode 只開放給營運者開通的會員,預設關閉。營運者以 `wrangler d1 execute` 對 `members` 下 SQL(用會員 `id` 指定,**不要在 SQL、文件或記錄裡寫會員 email**):
@@ -290,6 +314,9 @@ UPDATE members SET daily_relay_limit = 20000 WHERE id = '<會員 id>';
 | `subscription_transfers` | 轉移紀錄:`from_member`、`to_member` |
 | `devices` | 一支實體裝置一列(`id` = app 的 Keychain `device_id`):`member_id`(可空)、`platform`(ios\|android)、`name`、`model`、`push_token`、`push_environment`、`revoked_at` |
 | `sessions` | 工作階段:每個裝置最多一個未撤銷的(部分唯一索引);`refresh_token_hash`、`previous_refresh_token_hash`、`rotated_at`、`grace_until`(輪替寬限,purrdr.server#23)、`revoked_at` |
+| `relay_pairings` | 中繼配對(#75,0021):`key_hash`(唯一,金鑰 32 bytes 的 SHA-256)、`room_id`(唯一,後台隨機產生的 32 位 hex,只放在憑證裡)、`member_id`(`ON DELETE CASCADE`)、`host_name`、`revoked_at`(撤銷標記,撤銷後金鑰不能復活)。與推播配對金鑰分開 |
+| `relay_daily_usage` | 每位會員每個 UTC 日的中繼入站訊息數 `used`(主鍵 `(member_id, day)`);中繼服務回報後寫入(#76),發憑證讀它判斷額度 |
+| `relay_room_devices` | 每個房間目前連線中的 app 裝置代號(`(room_id, device_code)`,`reported_at`);中繼服務回報時整組取代(#76);`reported_at` 超過 3 分鐘視為沒有 |
 | `push_pairings` | 推播配對:`key_hash`(唯一)、`device_id`(→ `devices`;推播權杖在裝置上)、`kinds`(JSON 字串陣列,值是 `push_kinds.code`)、`muted`(靜音清單,JSON,預設 `[]`)、速率限制計數、`host_name`／`host_icon`／`host_icon_color`(#39,電腦名稱與主機圖示,皆可空)、`limit_notified_day`(#39,最後一次收到「今日已達上限」通知的 UTC 日)。0011 替既有配對的 `kinds` 補上 `daily_limit_reached`;`include_preview`(#70,0／1,預設 0:這組配對的「完成」「需要你」是否帶最後回覆的開頭;只有旗標,**預覽文字本身不存**) |
 | `push_kinds` | 通知種類清單(#39,ADR-0016):`code`(主鍵)、`name_en`／`name_zh`、`description_en`／`description_zh`、`default_on`(0／1,新配對預設開不開;未帶 `kinds` 的舊版 app 註冊另有固定預設)、`transports`(JSON 陣列)、`min_service_version`／`min_plugin_version`(可空)、`sort_order`、`disabled`(0／1)。新增種類只要 INSERT 一列(migration),不必改程式;停用的種類不在清單裡、不能再開、已存在配對裡的值也不會送 |
 | `host_presence` | 主機在線狀態(#43、ADR-0017,0015):`key_hash`(主鍵,→ `push_pairings.key_hash`,`ON DELETE CASCADE`)、`member_id`(`ON DELETE CASCADE`)、`state`(`online`／`sleeping`／`offline`)、`last_seen_at`。每組配對一列,**只存最後一次心跳時間與目前狀態,沒有歷史、不存 IP**;沒有配對開著離線或恢復通知時沒有資料 |
