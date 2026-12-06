@@ -30,7 +30,7 @@ npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configurat
 | `POST /v1/sessions/revoke` | — | 登出。body `{ refreshToken }`,回 204 |
 | `GET /v1/members/me/sessions` | 存取權杖 | 列出自己未撤銷、未過期的工作階段(每裝置一個)。回 `{ sessions: [{ id, deviceId, deviceName, deviceModel, createdAt, lastActiveAt, expiresAt, current }] }`;`current` 是發出這個存取權杖的工作階段;`deviceName`／`deviceModel` 沒有時為 `null`;時間為 ISO 8601。存取權杖所屬的工作階段已撤銷也回 401 |
 | `DELETE /v1/members/me/sessions/{id}` | 存取權杖 | 撤銷自己另一支裝置的工作階段(app 要求 Face ID 後才呼叫)。回 204;已撤銷的再撤銷也回 204(冪等);`id` 不存在或屬於別的會員 404 `session_not_found`;是目前這個工作階段 409 `cannot_revoke_current_session`(登出用 `POST /v1/sessions/revoke`)。被撤銷那支裝置的更新權杖立即失效,它已發出的存取權杖最多再活 15 分鐘(只有上面兩支工作階段 API 會即時拒絕) |
-| `GET /v1/members/me` | 存取權杖 | 回 `{ member }`。`member.pushUsage`(#36)是今日推播用量 `{ limit, sent, resetsAt }`:`limit` 今日上限(會員欄位 `daily_push_limit`,空值是預設 100)、`sent` 今日(UTC)已送到 APNs 的則數、`resetsAt` 下次歸零的時間(下一個 UTC 0:00,ISO 8601)。登入、更新權杖、連結／合併身分回的 `member` 也帶同一個欄位 |
+| `GET /v1/members/me` | 存取權杖 | 回 `{ member }`。`member.pushUsage`(#36)是今日推播用量 `{ limit, sent, resetsAt }`:`limit` 今日上限(會員欄位 `daily_push_limit`,空值是預設 100)、`sent` 今日(UTC)已送到 APNs 的則數、`resetsAt` 下次歸零的時間(下一個 UTC 0:00,ISO 8601)。登入、更新權杖、連結／合併身分回的 `member` 也帶同一個欄位。`member.relayMode`(#66、ADR-0019)是營運者是否替這位會員開通 Relay Mode(布林,預設 `false`;`false` 時 app 不顯示「中繼模式」)。`member.relayUsage` 是今日中繼用量 `{ limit, used, resetsAt }`,形狀比照 `pushUsage`:`limit` 今日入站訊息數上限(會員欄位 `daily_relay_limit`,空值是預設 100,000)、`used` 今日已用則數(中繼服務回報用量之前恆為 0)、`resetsAt` 下一個 UTC 0:00。沒開通的會員一樣回 `relayUsage`。匿名 id 不出現在任何回應 |
 | `POST /v1/members/me/identities` | 存取權杖 | 連結另一種登入方式。body 同登入。回 `{ member, mergedMemberId: null }`;身分已屬於另一個會員時**不合併**,回 409 `merge_required`,`error.details` 是合併確認用的摘要(見下方「合併確認」) |
 | `POST /v1/members/me/identities/merge` | 存取權杖 | 確認合併。body 同連結(要重新帶憑證)。回 `{ member, mergedMemberId, accessToken, accessTokenExpiresAt }` |
 | `DELETE /v1/members/me/identities/{apple\|google}` | 存取權杖 | 解除連結。回 `{ member }` |
@@ -262,13 +262,28 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 - **Apple refresh token**(#3):`identities.apple_refresh_token` 以 AES-GCM 加密(金鑰 secret `APPLE_TOKEN_ENCRYPTION_KEY`,身分的 subject 當 AAD),存 base64(IV ‖ 密文);只在撤銷時解密，解不開(金鑰換過、資料壞掉)視同沒有權杖。更換金鑰會讓既有權杖無法撤銷(之後重新登入時會存新的)。
 - **刪除會員**:先撤銷 Sign in with Apple 權杖(Apple 回 200 或 400 都算完成),成功才刪資料;刪除靠 foreign key 的 `ON DELETE CASCADE`。Apple 訂閱不會因此取消，由 app 提醒使用者自行取消。
 
+### 中繼開通(#66、ADR-0019)
+
+Relay Mode 只開放給營運者開通的會員,預設關閉。營運者以 `wrangler d1 execute` 對 `members` 下 SQL(用會員 `id` 指定,**不要在 SQL、文件或記錄裡寫會員 email**):
+
+```sql
+-- 開通
+UPDATE members SET relay_mode = 1 WHERE id = '<會員 id>';
+-- 關閉
+UPDATE members SET relay_mode = 0 WHERE id = '<會員 id>';
+-- 調整每日入站訊息數上限(NULL 回到預設 100,000;0 等於立刻停用額度,緊急停止時用)
+UPDATE members SET daily_relay_limit = 20000 WHERE id = '<會員 id>';
+```
+
+撤銷開通不會主動踢掉已連著的連線,只在建立與重連時檢查(連線平均每小時會被平台回收一次,自然失效);要立刻停止,把 `daily_relay_limit` 設為 0。
+
 ## 資料表
 
 見 `migrations/`。`migrations/` 檔頭註解的裸 `ADR-NNNN` 是抽出前的舊寫法(歷史檔案不改):0004、0009 指 app repo(`purrdr.ios#ADR-0004`、`purrdr.ios#ADR-0009`),0010、0023 指 host repo(`purrdr.host#ADR-0010`、`purrdr.host#ADR-0023`),0002、0007、0016、0017 是本 repo 的 ADR。會員架構重做(purrdr.server#22,規格 raychiutw/purrdr.ios#402)之後,所有時間是 Unix epoch 毫秒:
 
 | 表 | 內容 |
 |---|---|
-| `members` | `id`、`created_at`、`deleted_at`(目前刪除是硬刪,欄位先留)、`daily_push_limit`(每個 UTC 日推播上限,空值 = 預設 100;營運者直接改這個欄位就能調整,例如 `UPDATE members SET daily_push_limit = 1000 WHERE id = ?`) |
+| `members` | `id`、`created_at`、`deleted_at`(目前刪除是硬刪,欄位先留)、`daily_push_limit`(每個 UTC 日推播上限,空值 = 預設 100;營運者直接改這個欄位就能調整,例如 `UPDATE members SET daily_push_limit = 1000 WHERE id = ?`)、`relay_mode`(0 未開通、1 已開通,預設 0;#66)、`daily_relay_limit`(每個 UTC 日中繼入站訊息數上限,空值 = 預設 100,000)、`relay_anon_id`(給中繼服務用的匿名識別:隨機 32 個十六進位字元,唯一,與 email、登入身分無關;只存在後台,不出現在任何 API 回應與日誌) |
 | `identities` | 登入方式:`provider`(apple\|google)、`subject`、`email`、`email_verified`、`is_private_relay`、`apple_refresh_token`(加密)、`linked_at`;唯一 `(provider, subject)`。`email_verified` 是 token 的 `email_verified`,Apple 私密轉寄一律 0(不參與自動合併) |
 | `subscriptions` | 訂閱:`store`(app_store\|google_play)、`external_id`(App Store 的 original transaction ID／Google Play 的 purchase token)、`status`(active\|grace\|billing_retry\|expired\|revoked\|refunded)、`expires_at`、`auto_renew`、`environment`(sandbox\|production)…;唯一 `(store, external_id)`;**部分唯一索引 `subscriptions_one_live_per_member`:每個會員在 `status` 是 active／grace／billing_retry 且 `pending_review = 0` 的列最多一筆**。`pending_review` 是遷移合併留下的「待處理」標記(見下) |
 | `subscription_events` | 稽核與冪等:`source`(store_notification\|store_api\|client)、`type`、`notification_uuid`(唯一) |
