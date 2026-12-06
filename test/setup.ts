@@ -12,7 +12,7 @@ beforeEach(async () => {
 afterEach(async () => {
   identityProviders.uninstall();
   // 依 foreign key 的相反順序清空(d1_migrations 保留，下一個測試不必重跑 migration)。
-  for (const table of ["relay_room_devices", "relay_pairings", "relay_daily_usage", "push_delivery_failures", "push_delivered_messages", "usage_alert_group_events", "usage_alert_events", "queue_paused_events", "push_daily_usage", "host_presence", "subscription_events", "subscription_transfers", "subscriptions", "sessions", "identities", "synced_hosts", "host_service_push_events", "push_pairings", "devices", "revoked_push_pairings", "members"]) {
+  for (const table of ["relay_reports", "relay_room_devices", "relay_pairings", "relay_daily_usage", "push_delivery_failures", "push_delivered_messages", "usage_alert_group_events", "usage_alert_events", "queue_paused_events", "push_daily_usage", "host_presence", "subscription_events", "subscription_transfers", "subscriptions", "sessions", "identities", "synced_hosts", "host_service_push_events", "push_pairings", "devices", "revoked_push_pairings", "members"]) {
     await env.DB.prepare(`DELETE FROM ${table}`).run();
   }
   // push_kinds 是 migration 播種的種類清單,不清空;只還原測試可能改過的欄位與新增的列。

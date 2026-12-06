@@ -3,7 +3,7 @@ import { nextUtcMidnight } from "./daily-limit";
 import { MAX_HOST_NAME_LENGTH, readLabel } from "./host-label";
 import { ApiError, readJson, requireString } from "./http";
 import { pairingKeyHash } from "./pairing";
-import { DEFAULT_DAILY_RELAY_LIMIT, newRelayAnonId, relayUsedToday } from "./relay";
+import { DEFAULT_DAILY_RELAY_LIMIT, DEVICE_REPORT_FRESH_MS, newRelayAnonId, RELAY_DEVICE_LIMIT, relayUsedToday } from "./relay";
 import { parseDeviceId } from "./tokens";
 
 /// 中繼配對與發憑證(#75、ADR-0019)。
@@ -11,10 +11,6 @@ import { parseDeviceId } from "./tokens";
 /// 憑證只放匿名 id(`sub`)、房間 id(`room`)、角色(`role`)、app 的裝置代號(`dev`)與時間,不放 email、會員 id 或登入身分。
 
 export const RELAY_TICKET_LIFETIME_SECONDS = 120;
-/// 每台主機最多同時連幾支 app 裝置。
-export const RELAY_DEVICE_LIMIT = 3;
-/// 中繼服務回報的連線裝置紀錄超過這麼久沒更新,視為沒有(中繼服務停止回報時不會卡住新連線)。
-const DEVICE_REPORT_FRESH_MS = 3 * 60_000;
 const ISSUER = "purrdr-backend";
 const AUDIENCE = "purrdr-relay";
 const HEX_64 = /^[0-9a-f]{64}$/;

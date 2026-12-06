@@ -30,7 +30,7 @@ npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configurat
 | `POST /v1/sessions/revoke` | — | 登出。body `{ refreshToken }`,回 204 |
 | `GET /v1/members/me/sessions` | 存取權杖 | 列出自己未撤銷、未過期的工作階段(每裝置一個)。回 `{ sessions: [{ id, deviceId, deviceName, deviceModel, createdAt, lastActiveAt, expiresAt, current }] }`;`current` 是發出這個存取權杖的工作階段;`deviceName`／`deviceModel` 沒有時為 `null`;時間為 ISO 8601。存取權杖所屬的工作階段已撤銷也回 401 |
 | `DELETE /v1/members/me/sessions/{id}` | 存取權杖 | 撤銷自己另一支裝置的工作階段(app 要求 Face ID 後才呼叫)。回 204;已撤銷的再撤銷也回 204(冪等);`id` 不存在或屬於別的會員 404 `session_not_found`;是目前這個工作階段 409 `cannot_revoke_current_session`(登出用 `POST /v1/sessions/revoke`)。被撤銷那支裝置的更新權杖立即失效,它已發出的存取權杖最多再活 15 分鐘(只有上面兩支工作階段 API 會即時拒絕) |
-| `GET /v1/members/me` | 存取權杖 | 回 `{ member }`。`member.pushUsage`(#36)是今日推播用量 `{ limit, sent, resetsAt }`:`limit` 今日上限(會員欄位 `daily_push_limit`,空值是預設 100)、`sent` 今日(UTC)已送到 APNs 的則數、`resetsAt` 下次歸零的時間(下一個 UTC 0:00,ISO 8601)。登入、更新權杖、連結／合併身分回的 `member` 也帶同一個欄位。`member.relayMode`(#66、ADR-0019)是營運者是否替這位會員開通 Relay Mode(布林,預設 `false`;`false` 時 app 不顯示「中繼模式」)。`member.relayUsage` 是今日中繼用量 `{ limit, used, resetsAt }`,形狀比照 `pushUsage`:`limit` 今日入站訊息數上限(會員欄位 `daily_relay_limit`,空值是預設 100,000)、`used` 今日已用則數(中繼服務回報用量之前恆為 0)、`resetsAt` 下一個 UTC 0:00。沒開通的會員一樣回 `relayUsage`。匿名 id 不出現在任何回應 |
+| `GET /v1/members/me` | 存取權杖 | 回 `{ member }`。`member.pushUsage`(#36)是今日推播用量 `{ limit, sent, resetsAt }`:`limit` 今日上限(會員欄位 `daily_push_limit`,空值是預設 100)、`sent` 今日(UTC)已送到 APNs 的則數、`resetsAt` 下次歸零的時間(下一個 UTC 0:00,ISO 8601)。登入、更新權杖、連結／合併身分回的 `member` 也帶同一個欄位。`member.relayMode`(#66、ADR-0019)是營運者是否替這位會員開通 Relay Mode(布林,預設 `false`;`false` 時 app 不顯示「中繼模式」)。`member.relayUsage` 是今日中繼用量 `{ limit, used, resetsAt }`,形狀比照 `pushUsage`:`limit` 今日入站訊息數上限(會員欄位 `daily_relay_limit`,空值是預設 100,000)、`used` 今日已用的入站訊息數(中繼服務回報,#76;沒回報是 0)、`resetsAt` 下一個 UTC 0:00、`hosts` 每台沒撤銷的中繼配對(依建立順序)`[{ name, devices, deviceLimit }]`:`name` 主機名稱(沒取名是 `null`)、`devices` 目前連線中的 app 裝置數(中繼服務最近 3 分鐘內的回報)、`deviceLimit` 固定 3。沒開通的會員一樣回 `relayUsage`(`hosts` 是空陣列)。匿名 id 不出現在任何回應 |
 | `POST /v1/members/me/identities` | 存取權杖 | 連結另一種登入方式。body 同登入。回 `{ member, mergedMemberId: null }`;身分已屬於另一個會員時**不合併**,回 409 `merge_required`,`error.details` 是合併確認用的摘要(見下方「合併確認」) |
 | `POST /v1/members/me/identities/merge` | 存取權杖 | 確認合併。body 同連結(要重新帶憑證)。回 `{ member, mergedMemberId, accessToken, accessTokenExpiresAt }` |
 | `DELETE /v1/members/me/identities/{apple\|google}` | 存取權杖 | 解除連結。回 `{ member }` |
@@ -43,6 +43,7 @@ npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configurat
 | `POST /v1/members/me/relay-pairings` | 存取權杖 | 註冊中繼配對(#75、ADR-0019):body `{ keyHash, name? }`(`keyHash` 是主機上那把金鑰 32 bytes 的 SHA-256,小寫 hex)。只有營運者已開通的會員能註冊(未開通 403 `relay_not_enabled`)。回 201 `{ registered: true }`;重複註冊房間 id 不變。金鑰屬於別的會員 409 `relay_pairing_in_use`;撤銷過的金鑰 409 `relay_pairing_revoked`(要換新金鑰) |
 | `DELETE /v1/members/me/relay-pairings/{keyHash}` | 存取權杖 | 撤銷自己的中繼配對(冪等,回 204;不是自己的或不存在也回 204)。撤銷後那把金鑰領不到憑證 |
 | `POST /v1/members/me/relay-tickets` | 存取權杖 | app 領中繼憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己、沒撤銷的裝置)。回 `{ ticket, expiresAt }`;憑證 2 分鐘到期,只放匿名 id、房間 id、角色 `app`、裝置代號與時間。錯誤碼見下表 |
+| `POST /v1/relay/usage-report` | 中繼服務共享密鑰 | 中繼服務回報用量(#76):`Authorization: Bearer <RELAY_REPORT_SECRET>`,body `{ reportId, room, sub, messages, devices }`:`reportId` 這份回報的唯一 id(1–128 字元,重送同一個 id 不重複累加)、`room` 房間 id 與 `sub` 匿名 id(32 位小寫 hex,要對得上同一個中繼配對)、`messages` 這段時間的入站訊息數增量(0–1,000,000,000 的整數,累加到今天 UTC 的用量)、`devices` 目前連線中的 app 裝置代號(最多 16 個 64 位小寫 hex,整組取代,空陣列 = 沒有)。回 `{ accepted: true, duplicate }`。不受 IP 限流;日誌不記房間 id、匿名 id 與裝置代號 |
 | `POST /v1/relay/host-ticket` | 中繼配對金鑰 | 主機服務領中繼憑證:body `{ key }`(金鑰 64 位小寫 hex)。回 `{ ticket, expiresAt }`,角色 `host`。不受裝置數上限影響 |
 | `POST /v1/members/me/push-pairings` | 存取權杖 | 註冊推播配對(不需要 Plus,#36)。body `{ keyHash, platform: "apns", deviceToken, environment: "production"\|"sandbox", deviceId?, deviceName?, model?, kinds?, name?, icon?, includePreview? }`;`kinds` 是要收的推播種類代號陣列,以 `GET /v1/push-kinds` 的清單為準(未知的代號 400 `invalid_request`;已知但已停用的代號略過、其餘照存,仍回 201,舊 app 的註冊不會因此整個失敗;PATCH 帶已停用的代號仍 400);舊版 app 新配對沒帶 `kinds` 時收 `blocked` 與 `daily_limit_reached`(維持只收「需要你」,上限通知本來就會收到)。`name`(#39,電腦名稱,規則同 `host_name`:控制字元換成空白、頭尾修掉、剩下空的當成沒帶,最長 64 字元)與 `icon: { symbol, color }`(主機圖示:`symbol` 是 SF Symbol 代號,字母、數字與 `.`,1～64 字元;`color` 是 `#RRGGBB` 或短名稱,字母開頭加字母數字,最長 32 字元,例如 `blue`;兩個都要)都選填,不帶不動原值;不存位址、IP 或任何連線資訊。同一個 `keyHash` 再送一次是更新(APNs token 輪替、改偏好;沒帶 `kinds`／`name`／`icon` 保留原本的)。裝置欄位見下方「通知裝置」。`includePreview`(#70)布林,沒帶保留原值(新配對預設 false),不是布林 400,見「通知預覽」。回 201 |
 | `GET /v1/push-kinds` | 存取權杖 | 通知種類清單(#39、ADR-0016)。回 `{ kinds: [{ code, name: { en, "zh-Hant" }, description: { en, "zh-Hant" }, defaultOn, transports, minServiceVersion, minPluginVersion, order }] }`,依 `order`、不含停用的種類;`transports` 是適用的連線方式(`https`／`ssh`),`minServiceVersion`／`minPluginVersion` 是需要的主機服務／主機外掛最低版本(`null` = 不限)。第一版:`blocked`、`done`、`long_work_done`(長時間工作完成,#40,預設關,`order` 25,`minPluginVersion` `0.3.0`、`minServiceVersion` `0.16.0`)、`stuck`、`reminder`、`host_service`、`daily_limit_reached`(今日已達上限)、`usage_alert`(方案用量,#42,預設開,`order` 70)、`queue_paused`(佇列暫停,#41,預設開、只有 `https`、`minServiceVersion` `0.16.0`,`order` 75)、`host_offline`(主機離線,`order` 80)、`host_recovered`(主機已恢復,`order` 90;這兩種預設關、只有 `https`、`minServiceVersion` 是 `0.16.0`,#43) |
@@ -118,6 +119,8 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 | 429 | `rate_limited` | 同一個 IP(`CF-Connecting-IP`)60 秒內超過 60 次(帶 `Retry-After` 秒數;App Store 通知不限流),或推播的這組配對密鑰一分鐘內超過 10 則 |
 | 400 | `invalid_request` | 發中繼憑證的 body 缺欄位或格式不對(`key`、`keyHash` 要 64 位小寫 hex,`deviceId` 要合法) |
 | 401 | `relay_pairing_invalid` | 主機服務領憑證時,中繼配對金鑰不認得或已撤銷(app 端是 404,同一個代碼) |
+| 401 | `invalid_relay_secret` | 中繼服務回報用量時共享密鑰沒帶或不對(會員存取權杖不能當回報密鑰) |
+| 404 | `relay_room_unknown` | 回報的房間 id 沒有對應的中繼配對 |
 | 403 | `relay_not_enabled` | 這位會員沒有開通 Relay Mode(營運者開通,見「中繼開通」);app 收到後隱藏「中繼模式」 |
 | 404 | `device_not_found` | 發 app 憑證時 `deviceId` 不是自己的、已撤銷或不存在 |
 | 409 | `relay_device_limit` | 這台主機已有 3 支 app 裝置在連線(依中繼服務最近的回報;同一支裝置重連不算) |
@@ -286,6 +289,18 @@ openssl pkey -in relay-ticket.pem -pubout                                    # �
 
 設完把 `relay-ticket.pem` 備份到安全的地方後刪除本機檔案。更換金鑰後,舊憑證最多 2 分鐘內失效,中繼服務要同時換公鑰。
 
+### 中繼用量回報密鑰(#76)
+
+中繼服務回報用量時以共享密鑰(`Authorization: Bearer`)證明身分。密鑰是選用 secret `RELAY_REPORT_SECRET`(沒設時回報入口回 503 `relay_unavailable`,不影響其他功能,所以不列進 `secrets.required`)。後台與中繼服務各設同一把。由使用者執行,密鑰不進 repo、文件或記錄:
+
+```bash
+openssl rand -base64 32 | tr -d '\n' > relay-report-secret.txt    # 至少 32 bytes 的隨機值
+npx wrangler secret put RELAY_REPORT_SECRET < relay-report-secret.txt          # production
+npx wrangler secret put RELAY_REPORT_SECRET --env stage < relay-report-secret.txt   # stage(可用另一把)
+```
+
+同一把密鑰也要設進中繼服務(#77)。設完把檔案刪除。更換時兩邊要同時換,中間中繼服務的回報會被拒(401),它之後的回報會補上,但那段時間的用量不會補算,所以請在尖峰以外的時間換。
+
 ### 中繼開通(#66、ADR-0019)
 
 Relay Mode 只開放給營運者開通的會員,預設關閉。營運者以 `wrangler d1 execute` 對 `members` 下 SQL(用會員 `id` 指定,**不要在 SQL、文件或記錄裡寫會員 email**):
@@ -315,6 +330,7 @@ UPDATE members SET daily_relay_limit = 20000 WHERE id = '<會員 id>';
 | `devices` | 一支實體裝置一列(`id` = app 的 Keychain `device_id`):`member_id`(可空)、`platform`(ios\|android)、`name`、`model`、`push_token`、`push_environment`、`revoked_at` |
 | `sessions` | 工作階段:每個裝置最多一個未撤銷的(部分唯一索引);`refresh_token_hash`、`previous_refresh_token_hash`、`rotated_at`、`grace_until`(輪替寬限,purrdr.server#23)、`revoked_at` |
 | `relay_pairings` | 中繼配對(#75,0021):`key_hash`(唯一,金鑰 32 bytes 的 SHA-256)、`room_id`(唯一,後台隨機產生的 32 位 hex,只放在憑證裡)、`member_id`(`ON DELETE CASCADE`)、`host_name`、`revoked_at`(撤銷標記,撤銷後金鑰不能復活)。與推播配對金鑰分開 |
+| `relay_reports` | 用量回報的去重(#76,0022):`id`(回報 id,主鍵)、`received_at`;只存 id 與時間,超過 48 小時的在新回報進來時清掉 |
 | `relay_daily_usage` | 每位會員每個 UTC 日的中繼入站訊息數 `used`(主鍵 `(member_id, day)`);中繼服務回報後寫入(#76),發憑證讀它判斷額度 |
 | `relay_room_devices` | 每個房間目前連線中的 app 裝置代號(`(room_id, device_code)`,`reported_at`);中繼服務回報時整組取代(#76);`reported_at` 超過 3 分鐘視為沒有 |
 | `push_pairings` | 推播配對:`key_hash`(唯一)、`device_id`(→ `devices`;推播權杖在裝置上)、`kinds`(JSON 字串陣列,值是 `push_kinds.code`)、`muted`(靜音清單,JSON,預設 `[]`)、速率限制計數、`host_name`／`host_icon`／`host_icon_color`(#39,電腦名稱與主機圖示,皆可空)、`limit_notified_day`(#39,最後一次收到「今日已達上限」通知的 UTC 日)。0011 替既有配對的 `kinds` 補上 `daily_limit_reached`;`include_preview`(#70,0／1,預設 0:這組配對的「完成」「需要你」是否帶最後回覆的開頭;只有旗標,**預覽文字本身不存**) |
