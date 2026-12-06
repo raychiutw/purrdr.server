@@ -7,7 +7,8 @@ name: Deploy stage
 #   CLOUDFLARE_API_TOKEN   API token(權限:Workers Scripts、D1、Queues 編輯;Cloudflare 的權限是帳號層級,這把 token 技術上也能動 production,所以 environment 要限定只有 master 能部署)
 #   CLOUDFLARE_ACCOUNT_ID  Cloudflare 帳號 ID
 # 沒設 CLOUDFLARE_API_TOKEN、或 env.stage 的 database_id 還是 REPLACE_ME 時只警告、不部署(stage 還沒建好的期間不讓每次合併都紅燈)。
-# stage 的 Worker secrets 不在這裡設,用 `wrangler secret put --env stage` 由使用者做(見 docs/backend.md「stage 環境」)。
+# stage 的 Worker secrets 不在這裡設,用 `wrangler secret put --env stage` 由使用者做(見 docs/backend.md「stage 環境」;中繼服務的 BACKEND_URL 與 RELAY_REPORT_SECRET 也一樣,見「中繼服務」)。
+# 後台部署完接著部署中繼服務 stage(`purrdr-relay-stage`,#77);中繼服務沒有 migration。
 on:
   push:
     branches: [master]
@@ -74,3 +75,11 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --env stage
+
+      # 中繼服務(relay/)是另一個 Worker,沒有 D1 與 migration;排在後台之後,回報入口先到位。
+      - name: 部署中繼服務 stage
+        if: steps.guard.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy --env stage --config relay/wrangler.jsonc
