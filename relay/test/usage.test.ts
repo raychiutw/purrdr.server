@@ -190,6 +190,17 @@ describe("額度用完", () => {
     expect(((await refused.response.json()) as { error: { code: string } }).error.code).toBe("relay_quota_exhausted");
   });
 
+  it("額度用完後補一次空裝置回報就停,不會每次回報都重新排 alarm", async () => {
+    const { app } = await pair();
+    app.send(bytes(1));
+    backend.remaining = 0;
+    await alarm();
+
+    expect(await alarm()).toBe(true);
+    expect(backend.calls.at(-1)!.body).toMatchObject({ messages: 0, devices: [] });
+    expect(await alarm()).toBe(false);
+  });
+
   it("UTC 0:00 之後恢復:同一個房間可以再連", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOON);
     const { app } = await pair();

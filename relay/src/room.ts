@@ -295,11 +295,13 @@ export class Room extends DurableObject<Env> {
 
   private async exhaust() {
     await this.ctx.storage.put("exhaustedDay", utcDay(Date.now()));
-    for (const ws of this.ctx.getWebSockets()) {
-      if (!this.attachment(ws).gone) {
-        this.retire(ws, CLOSE_QUOTA, "relay_quota_exhausted");
-      }
+    const open = this.ctx.getWebSockets().filter((ws) => !this.attachment(ws).gone);
+    for (const ws of open) {
+      this.retire(ws, CLOSE_QUOTA, "relay_quota_exhausted");
     }
-    await this.changed();
+    // 有連線被關才需要補報(裝置清單變空);已經沒連線時再回報 remaining 0 不能重新排 alarm,否則會一直循環到 UTC 0:00。
+    if (open.length > 0) {
+      await this.changed();
+    }
   }
 }
