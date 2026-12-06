@@ -36,7 +36,9 @@ describe("計數與回報", () => {
     app.send(bytes(3));
     host.send(toApp(id, bytes(4)));
     host.send(toApp(id, bytes(5)));
-    await app.until(() => app.frames.find((f) => typeof f !== "string"), "last payload");
+    // 兩則主機訊息都送達 app,代表中繼都處理(也計數)過了,再觸發回報。
+    await app.until(() => app.frames.filter((f) => typeof f !== "string").length === 2 || null, "both payloads");
+    await host.until(() => host.frames.filter((f) => typeof f !== "string").length === 3 || null, "all app payloads");
 
     expect(await alarm()).toBe(true);
 
