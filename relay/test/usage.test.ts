@@ -93,8 +93,10 @@ describe("計數與回報", () => {
   });
 
   it("有 app 連線時每分鐘持續回報(讓後台的連線裝置數保持新鮮),送完 0 則也會再排下一次", async () => {
-    const { app } = await pair();
+    const { host, app } = await pair();
     app.send(bytes(1));
+    // 等訊息送達主機才觸發回報,否則第一次回報可能先於計數(競爭條件)。
+    await host.frame(1);
 
     expect(await alarm()).toBe(true);
     expect(await alarm()).toBe(true);
