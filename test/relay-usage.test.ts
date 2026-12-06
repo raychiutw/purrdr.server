@@ -61,6 +61,29 @@ async function deviceCodes(room: string): Promise<string[]> {
   return results.map((row) => row.device_code);
 }
 
+describe("回報回應的剩餘額度(給中繼服務在連線中途判斷額度用完)", () => {
+  it("remaining = 會員今日上限 − 已用;跨主機合計,用完是 0 不為負", async () => {
+    const me = await member();
+    const first = await pairing(me, "A");
+    const second = await pairing(me, "B");
+    await env.DB.prepare("UPDATE members SET daily_relay_limit = 100 WHERE id = ?").bind(me.id).run();
+
+    const a = await report({ reportId: "a", room: first.room, sub: first.sub, messages: 60, devices: [] });
+    const b = await report({ reportId: "b", room: second.room, sub: second.sub, messages: 30, devices: [] });
+    const over = await report({ reportId: "c", room: second.room, sub: second.sub, messages: 30, devices: [] });
+
+    expect([a.body.remaining, b.body.remaining, over.body.remaining]).toEqual([40, 10, 0]);
+  });
+
+  it("上限設成 0(緊急停用)時 remaining 是 0", async () => {
+    const me = await member();
+    const { room, sub } = await pairing(me);
+    await env.DB.prepare("UPDATE members SET daily_relay_limit = 0 WHERE id = ?").bind(me.id).run();
+
+    expect((await report({ reportId: "z", room, sub, messages: 0, devices: [] })).body.remaining).toBe(0);
+  });
+});
+
 describe("回報入口", () => {
   it("接受回報:今日訊息數累加,會員快照看得到", async () => {
     const me = await member();
@@ -70,8 +93,9 @@ describe("回報入口", () => {
     const second = await report({ reportId: "r2", room, sub, messages: 30, devices: [] });
 
     expect(first.status).toBe(200);
-    expect(first.body).toEqual({ accepted: true, duplicate: false });
+    expect(first.body).toEqual({ accepted: true, duplicate: false, remaining: 99_880 });
     expect(second.status).toBe(200);
+    expect(second.body.remaining).toBe(99_850);
     expect((await snapshot(me.accessToken)).used).toBe(150);
   });
 
@@ -83,7 +107,7 @@ describe("回報入口", () => {
     const retry = await report({ reportId: "same", room, sub, messages: 100, devices: [] });
 
     expect(retry.status).toBe(200);
-    expect(retry.body).toEqual({ accepted: true, duplicate: true });
+    expect(retry.body).toEqual({ accepted: true, duplicate: true, remaining: 99_900 });
     expect((await snapshot(me.accessToken)).used).toBe(100);
   });
 
@@ -111,7 +135,7 @@ describe("回報入口", () => {
     const second = await report({ reportId: "race-window", room, sub, messages: 10, devices: [CODE_B] });
 
     expect(second.status).toBe(200);
-    expect(second.body).toEqual({ accepted: true, duplicate: true });
+    expect(second.body).toEqual({ accepted: true, duplicate: true, remaining: 99_990 });
     expect((await snapshot(me.accessToken)).used).toBe(10);
     expect(await deviceCodes(room)).toEqual([CODE_A]);
   });
