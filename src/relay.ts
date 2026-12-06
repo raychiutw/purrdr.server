@@ -23,6 +23,13 @@ export async function relayUsedToday(env: Env, memberId: string, now: number): P
   return row?.used ?? 0;
 }
 
+/// 今天(UTC)還剩幾則額度:會員上限(NULL 用預設)減已用,最低 0。
+export async function relayRemainingToday(env: Env, memberId: string, now: number): Promise<number> {
+  const row = await env.DB.prepare("SELECT daily_relay_limit FROM members WHERE id = ?").bind(memberId).first<{ daily_relay_limit: number | null }>();
+  const limit = row?.daily_relay_limit ?? DEFAULT_DAILY_RELAY_LIMIT;
+  return Math.max(0, limit - (await relayUsedToday(env, memberId, now)));
+}
+
 export async function relayView(env: Env, memberId: string): Promise<RelayView> {
   const now = Date.now();
   const row = await env.DB.prepare("SELECT relay_mode, daily_relay_limit FROM members WHERE id = ?")

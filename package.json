@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "npm run test:scripts && vitest run",
+    "test": "npm run test:scripts && vitest run && npm run test:relay",
     "test:scripts": "node --test scripts/tests/*.node-test.mjs",
-    "typecheck": "wrangler types --strict-vars=false --check && tsc --noEmit",
-    "types": "wrangler types --strict-vars=false",
-    "dev": "wrangler dev"
+    "typecheck": "wrangler types --strict-vars=false --check && tsc --noEmit && npm run typecheck:relay",
+    "types": "wrangler types --strict-vars=false && npm run types:relay",
+    "dev": "wrangler dev",
+    "test:relay": "vitest run --config relay/vitest.config.ts",
+    "typecheck:relay": "wrangler types relay/worker-configuration.d.ts --strict-vars=false --config relay/wrangler.jsonc --check && tsc --noEmit -p relay",
+    "types:relay": "wrangler types relay/worker-configuration.d.ts --strict-vars=false --config relay/wrangler.jsonc"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

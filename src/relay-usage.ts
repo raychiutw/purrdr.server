@@ -1,4 +1,5 @@
 import { utcDay } from "./daily-limit";
+import { relayRemainingToday } from "./relay";
 import { ApiError, readJson } from "./http";
 
 /// 中繼服務的用量回報(#76、ADR-0019):每個房間每分鐘一份,帶入站訊息數增量與目前連線中的 app 裝置代號。
@@ -12,7 +13,8 @@ const MAX_MESSAGES = 1_000_000_000;
 const MAX_DEVICES = 16;
 const REPORT_ID_RETENTION_MS = 48 * 3_600_000;
 
-export type UsageReportResult = { accepted: true; duplicate: boolean };
+/// `remaining`:這位會員今天(UTC)還剩幾則額度(上限 − 已用,最低 0);中繼服務用它在連線中途判斷額度用完。
+export type UsageReportResult = { accepted: true; duplicate: boolean; remaining: number };
 
 function invalid(message: string): ApiError {
   return new ApiError(400, "invalid_request", message);
@@ -72,7 +74,7 @@ export async function receiveUsageReport(env: Env, request: Request): Promise<Us
 
   const seen = await env.DB.prepare("SELECT 1 AS found FROM relay_reports WHERE id = ?").bind(reportId).first();
   if (seen !== null) {
-    return { accepted: true, duplicate: true };
+    return { accepted: true, duplicate: true, remaining: await relayRemainingToday(env, owner.member_id, Date.now()) };
   }
 
   const now = Date.now();
@@ -92,9 +94,9 @@ export async function receiveUsageReport(env: Env, request: Request): Promise<Us
     ]);
   } catch (error) {
     if (error instanceof Error && /UNIQUE constraint failed: relay_reports/i.test(error.message)) {
-      return { accepted: true, duplicate: true };
+      return { accepted: true, duplicate: true, remaining: await relayRemainingToday(env, owner.member_id, Date.now()) };
     }
     throw error;
   }
-  return { accepted: true, duplicate: false };
+  return { accepted: true, duplicate: false, remaining: await relayRemainingToday(env, owner.member_id, now) };
 }

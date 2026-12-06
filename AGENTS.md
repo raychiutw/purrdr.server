@@ -10,6 +10,8 @@ Purrdr 的後台：Cloudflare Worker + D1,負責會員登入、訂閱權限、�
 - 後台的 issue 與 spec 開在本 repo 的 GitHub Issues。引用 app repo 的 issue 一律寫成 `raychiutw/purrdr.ios#<數字>`;抽出前的舊 commit 寫的 `#<數字>` 指 app repo。
 - 主機端(主機服務、主機外掛)在 [`raychiutw/purrdr.host`](https://github.com/raychiutw/purrdr.host)。
 
+`relay/` 是獨立的中繼服務 Worker(ADR-0018、ADR-0019),有自己的 `wrangler.jsonc`、型別與 vitest 設定;細節見 [`docs/backend.md`](docs/backend.md)「中繼服務」。
+
 ## 技術棧
 
 TypeScript、Cloudflare Workers、D1(`migrations/`)、`jose`;測試用 vitest + `@cloudflare/vitest-plugin`(Workers 本機測試環境與本機 D1)。
@@ -18,9 +20,9 @@ TypeScript、Cloudflare Workers、D1(`migrations/`)、`jose`;測試用 vitest + 
 
 ```bash
 npm ci
-npm run typecheck   # tsc + 檢查 worker-configuration.d.ts 是否與 wrangler.jsonc 一致
-npm test            # vitest run;不連 Cloudflare、不連 Apple／Google、不用真金鑰
-npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configuration.d.ts
+npm run typecheck   # tsc + 檢查 worker-configuration.d.ts 是否與 wrangler.jsonc 一致(含 relay/)
+npm test            # vitest run(含 relay/);不連 Cloudflare、不連 Apple／Google、不用真金鑰
+npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configuration.d.ts(relay/ 的用 npm run types:relay)
 ```
 
 CI(`.github/workflows/ci.yml`,PR 與推到 `master`):`npm ci`、`npm run typecheck`、`npm test`。actions 一律 pin 到 commit SHA。
