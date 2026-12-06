@@ -20,5 +20,7 @@ declare namespace Cloudflare {
     TEST_RELAY_TICKET_PUBLIC_JWK: string;
     /** 中繼憑證簽章私鑰(選用 secret;測試時由 vitest.config.ts 注入,個別測試可暫時清掉驗證 503)。 */
     RELAY_TICKET_PRIVATE_KEY?: string;
+    /** 中繼服務回報用量的共享密鑰(選用 secret;測試時由 vitest.config.ts 注入,個別測試可暫時清掉驗證 503)。 */
+    RELAY_REPORT_SECRET?: string;
   }
 }

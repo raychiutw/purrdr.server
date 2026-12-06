@@ -21,6 +21,7 @@ import { consumePushBatch } from "./push-consumer";
 import { listKinds } from "./push-kinds";
 import { listDevices, listPairings, renameDevice, revokeDevice, updatePairing } from "./push-devices";
 import { issueAppTicket, issueHostTicket, registerRelayPairing, revokeRelayPairing } from "./relay-ticket";
+import { receiveUsageReport } from "./relay-usage";
 import { handleGooglePlayNotification, submitGooglePlayPurchase } from "./google-play";
 import { handleAppStoreNotification, submitAppStoreTransaction, subscriptionView, transferSubscription } from "./subscriptions";
 import {
@@ -61,7 +62,8 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /// App Store 通知來自 Apple 的伺服器、Google Play 通知來自 Pub/Sub(IP 共用且被擋會延後訂閱狀態),而且都要驗簽章或 OIDC token，不限流。
-const RATE_LIMIT_EXEMPT = new Set(["POST /v1/app-store/notifications", "POST /v1/google-play/notifications"]);
+/// 中繼服務的用量回報(#76)每個房間每分鐘一份、來自 Cloudflare 的共用出口,由共享密鑰把關,同樣不限流。
+const RATE_LIMIT_EXEMPT = new Set(["POST /v1/app-store/notifications", "POST /v1/google-play/notifications", "POST /v1/relay/usage-report"]);
 const RATE_LIMIT_PERIOD_SECONDS = 60;
 
 /// 每個 IP 60 秒最多 60 次(#2)。沒有 `CF-Connecting-IP` 只會是本機(Cloudflare 一律會帶),不限流。
@@ -178,6 +180,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json({ registered: true }, 201);
     case "POST /v1/members/me/relay-tickets":
       return json(await issueAppTicket(env, await authenticate(env, request), request));
+    case "POST /v1/relay/usage-report":
+      return json(await receiveUsageReport(env, request));
     case "POST /v1/relay/host-ticket":
       return json(await issueHostTicket(env, request));
     case "GET /v1/members/me/push-pairings":
