@@ -8,6 +8,8 @@ export type PushKindView = {
   name: { en: string; "zh-Hant": string };
   description: { en: string; "zh-Hant": string };
   defaultOn: boolean;
+  /// 帳號層級、一律送達:不看配對的 `kinds`,app 不要顯示成可切換的開關。
+  alwaysOn: boolean;
   transports: string[];
   minServiceVersion: string | null;
   minPluginVersion: string | null;
@@ -44,6 +46,13 @@ export const KIND = {
 } as const;
 export type KindCode = (typeof KIND)[keyof typeof KIND];
 
+/// 帳號層級、一律送達的種類:不看配對的 `kinds`(離線的已核准裝置收不到就無法核准新裝置);每日總額與速率限制照常計算。
+/// 判斷只寫在這裡,`push.ts` 與佇列消費端共用;`GET /v1/push-kinds` 以 `alwaysOn` 標出,app 不要顯示成可切換的開關。
+const ALWAYS_DELIVERED: ReadonlySet<string> = new Set([KIND.deviceApproval]);
+export function isAlwaysDelivered(kind: string): boolean {
+  return ALWAYS_DELIVERED.has(kind);
+}
+
 /// 沒帶 `kinds` 的新配對(舊版 app)只收「需要你」,加上「今日已達上限」(舊版 app 本來就收得到這則通知)。
 export const LEGACY_DEFAULT_KINDS: readonly KindCode[] = [KIND.blocked, KIND.dailyLimitReached];
 
@@ -58,6 +67,7 @@ export async function listKinds(env: Env): Promise<PushKindView[]> {
     name: { en: row.name_en, "zh-Hant": row.name_zh },
     description: { en: row.description_en, "zh-Hant": row.description_zh },
     defaultOn: row.default_on === 1,
+    alwaysOn: isAlwaysDelivered(row.code),
     transports: parseStringArray(row.transports),
     minServiceVersion: row.min_service_version,
     minPluginVersion: row.min_plugin_version,

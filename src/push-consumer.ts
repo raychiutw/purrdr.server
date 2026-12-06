@@ -1,7 +1,7 @@
 import { findPairing, acceptsKind, type Pairing } from "./pairing";
 import { apnsPayload, kindOf, noticeDailyLimit, reserveDedup, type QueuedPushBody, type Reservation } from "./push";
 import { deliverWithDailyLimit } from "./push-delivery";
-import { KIND, type KindCode } from "./push-kinds";
+import { isAlwaysDelivered, KIND, type KindCode } from "./push-kinds";
 import { openPreview } from "./push-preview";
 import { PUSH_QUEUE_MAX_RETRIES, PUSH_QUEUE_RETRY_DELAY_SECONDS, type QueuedPush } from "./push-queue";
 
@@ -62,7 +62,7 @@ async function consumeMessage(env: Env, message: Message<unknown>): Promise<void
   const pairing = await findPairing(env, queued.keyHash);
   const body = queued.push as QueuedPushBody;
   const kind = queuedKind(body);
-  if (pairing === null || !(kind === "test" || kind === KIND.deviceApproval || (await acceptsKind(env, pairing, kind)))) {
+  if (pairing === null || !(kind === "test" || isAlwaysDelivered(kind) || (await acceptsKind(env, pairing, kind)))) {
     message.ack();
     return;
   }

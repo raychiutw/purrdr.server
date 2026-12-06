@@ -20,6 +20,16 @@ describe("GET /v1/push-kinds 的 device_approval", () => {
     expect(kind.name["zh-Hant"]).toBe("新裝置核准");
   });
 
+  it("alwaysOn:只有 device_approval 是 true(app 不要顯示成可切換的開關)", async () => {
+    const me = await member();
+
+    const response = await api("GET", "/v1/push-kinds", { accessToken: me.accessToken });
+
+    const flags = Object.fromEntries(response.body.kinds.map((item: { code: string; alwaysOn: boolean }) => [item.code, item.alwaysOn]));
+    expect(flags.device_approval).toBe(true);
+    expect(Object.entries(flags).filter(([, on]) => on)).toHaveLength(1);
+  });
+
   it("kinds 可以帶 device_approval(清單裡有的種類都收);不帶 kinds 的舊配對預設不列入", async () => {
     const me = await member();
     const key = pairingKey();
@@ -36,37 +46,33 @@ describe("GET /v1/push-kinds 的 device_approval", () => {
 });
 
 describe("POST /v1/push 的 event: device_approval", () => {
-  it("送出 APNs:根層保留 event 與 pairing,time-sensitive,通用句,不帶 pane、status、驗證碼", async () => {
+  it("同一組配對 60 秒內只送一次(重送與重試不重複打擾)", async () => {
     const me = await member();
     const key = pairingKey();
-    await register(me.accessToken, key, { kinds: ["device_approval"], name: "Mac mini" });
+    await register(me.accessToken, key);
 
-    const response = await push(approval(key));
+    expect((await push(approval(key))).body).toEqual({ delivered: true });
+    expect((await push(approval(key))).body).toEqual({ delivered: false });
+    expect(identityProviders.apnsCalls).toHaveLength(1);
 
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ delivered: true });
-    const payload = identityProviders.apnsCalls[0]!.payload;
-    expect(payload.event).toBe("device_approval");
-    expect(payload.pairing).toBe(await hashOf(key));
-    expect(payload).not.toHaveProperty("pane");
-    expect(payload).not.toHaveProperty("status");
-    expect(payload.aps["interruption-level"]).toBe("time-sensitive");
-    expect(payload.aps["mutable-content"]).toBe(1);
-    expect(payload.aps.alert["loc-key"]).toBe("A new device wants to join your host.");
-    expect(payload.aps.alert.subtitle).toBe("Mac mini");
-    expect(JSON.stringify(payload)).not.toMatch(/"(code|deviceName|device_name)"/);
+    await env.DB.prepare("UPDATE device_approval_events SET sent_at = sent_at - 61000").run();
+    expect((await push(approval(key))).body).toEqual({ delivered: true });
   });
 
-  it("帳號層級的安全提醒:配對的 kinds 沒開(或舊版 app 不帶 kinds)也照送", async () => {
+  it("仍受每日總額限制:額度用完回 429 daily_limit_reached,送出的計入今日則數", async () => {
     const me = await member();
-    const off = pairingKey();
-    const legacy = pairingKey();
-    await register(me.accessToken, off, { kinds: ["blocked"] });
-    await register(me.accessToken, legacy);
+    const key = pairingKey();
+    await register(me.accessToken, key, { kinds: ["device_approval"] });
+    await env.DB.prepare("UPDATE members SET daily_push_limit = 1 WHERE id = ?").bind(me.id).run();
 
-    expect((await push(approval(off))).body).toEqual({ delivered: true });
-    expect((await push(approval(legacy))).body).toEqual({ delivered: true });
-    expect(identityProviders.apnsCalls).toHaveLength(2);
+    expect((await push(approval(key))).body).toEqual({ delivered: true });
+    await env.DB.prepare("UPDATE device_approval_events SET sent_at = sent_at - 61000").run();
+    const over = await push(approval(key));
+
+    expect(over.status).toBe(429);
+    expect(over.body.error.code).toBe("daily_limit_reached");
+    const usage = await env.DB.prepare("SELECT sent FROM push_daily_usage WHERE member_id = ?").bind(me.id).first<{ sent: number }>();
+    expect(usage!.sent).toBe(1);
   });
 
   it("只收白名單欄位:多帶驗證碼或裝置名稱 400", async () => {

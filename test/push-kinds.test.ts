@@ -56,6 +56,7 @@ describe("GET /v1/push-kinds", () => {
       name: { en: "Needs you", "zh-Hant": "需要你" },
       description: { en: "An agent is waiting for your reply or approval.", "zh-Hant": "Agent 在等你回覆或核准。" },
       defaultOn: true,
+      alwaysOn: false,
       transports: ["https", "ssh"],
       minServiceVersion: null,
       minPluginVersion: null,

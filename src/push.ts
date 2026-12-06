@@ -2,7 +2,7 @@ import { sha256Hex } from "./identity";
 import { ApiError, HEX_64, invalid, readJson, readLimitedJson, readOptionalBoolean, rejectUnknownFields, requireKey, requireString } from "./http";
 import { MAX_HOST_NAME_LENGTH, readIcon, readLabel } from "./host-label";
 import { legacyDeviceId, readDeviceIdentity } from "./push-devices";
-import { KIND, LEGACY_DEFAULT_KINDS, readKinds, type KindCode } from "./push-kinds";
+import { isAlwaysDelivered, KIND, LEGACY_DEFAULT_KINDS, readKinds, type KindCode } from "./push-kinds";
 import { deliverToApns, subtitleOf } from "./apns";
 import { dailyLimit, hasReachedDailyLimit, nextUtcMidnight, utcDay } from "./daily-limit";
 import { acceptsKind, pairingKeyHash, pairingRevoked, requirePairing, type Pairing } from "./pairing";
@@ -54,6 +54,8 @@ export const PUSH_RATE_LIMIT = 10;
 const PUSH_RATE_WINDOW_MS = 60_000;
 /// 主機服務事件同一組密鑰＋event＋version 多久內只送一次。
 const HOST_SERVICE_DEDUP_MS = 24 * 60 * 60_000;
+/// 新裝置核准:同一組配對多久內只送一次(擋重試與重複請求,不擋隔一段時間的新請求)。
+const DEVICE_APPROVAL_DEDUP_MS = 60_000;
 /// 佇列暫停:同一組密鑰＋pane 多久內只送一次(只擋重送與重試,「恢復後再暫停」通常相隔更久,會再收到)。
 const QUEUE_PAUSED_DEDUP_MS = 60_000;
 // MARK: - 推播配對(app)
@@ -314,9 +316,11 @@ export async function sendPush(env: Env, request: Request): Promise<boolean> {
   const pairing = await requirePairing(env, keyHash);
   // 不是錯誤:主機端不需要知道使用者的偏好。測試通知是使用者剛按下去的,不看種類偏好。
   let outgoing: PushRequest = push;
-  if (push.kind !== "test" && push.kind !== "device_approval") {
+  // 帳號層級的種類(核准推播)不看配對的偏好;每日上限與速率限制照常計算。
+  const alwaysDelivered = push.kind !== "test" && isAlwaysDelivered(kindOf(push));
+  if (push.kind !== "test") {
     const kind = kindOf(push);
-    if (!(await acceptsKind(env, pairing, kind))) {
+    if (!alwaysDelivered && !(await acceptsKind(env, pairing, kind))) {
       // 「完成」沒開,但工作超過門檻而且開了「長時間工作完成」:改送那一則(「完成」開著時照常送「完成」,不重複)。
       const isLongWork = push.kind === "status" && kind === KIND.done && (push.workSeconds ?? 0) >= LONG_WORK_SECONDS;
       if (!isLongWork || !(await acceptsKind(env, pairing, KIND.longWorkDone))) {
@@ -466,6 +470,9 @@ export async function reserveDedup(env: Env, push: QueuedPushBody, keyHash: stri
   if (push.kind === "host_service") {
     return reserveHostServiceEvent(env, keyHash, memberId, push, now);
   }
+  if (push.kind === "device_approval") {
+    return reserveDeviceApproval(env, keyHash, memberId, now);
+  }
   if (push.kind === "status" && push.status === KIND.queuePaused) {
     return reserveQueuePaused(env, keyHash, memberId, push.pane ?? "", now);
   }
@@ -488,6 +495,8 @@ export async function isAlreadyRegistered(env: Env, push: QueuedPushBody, keyHas
     found = await env.DB.prepare("SELECT 1 FROM host_service_push_events WHERE key_hash = ? AND event = ? AND version = ? AND sent_at > ?")
       .bind(keyHash, push.event, push.version ?? "", now - HOST_SERVICE_DEDUP_MS)
       .first();
+  } else if (push.kind === "device_approval") {
+    found = await env.DB.prepare("SELECT 1 FROM device_approval_events WHERE key_hash = ? AND sent_at > ?").bind(keyHash, now - DEVICE_APPROVAL_DEDUP_MS).first();
   } else if (push.kind === "status" && push.status === KIND.queuePaused) {
     found = await env.DB.prepare("SELECT 1 FROM queue_paused_events WHERE key_hash = ? AND pane = ? AND sent_at > ?")
       .bind(keyHash, push.pane ?? "", now - QUEUE_PAUSED_DEDUP_MS)
@@ -556,6 +565,26 @@ async function reserveGroupedUsageAlert(env: Env, memberId: string, push: Keyles
       await env.DB.prepare("DELETE FROM usage_alert_group_events WHERE member_id = ? AND agent = ? AND model_group = ? AND resets_at = ? AND threshold = ?")
         .bind(memberId, push.agent, group, push.resetsAt, push.threshold)
         .run();
+    },
+  };
+}
+
+/// 新裝置核准:窗口內同一組配對送過時回 null。
+async function reserveDeviceApproval(env: Env, keyHash: string, memberId: string, now: number): Promise<Reservation | null> {
+  const claimed = await env.DB.prepare(
+    `INSERT INTO device_approval_events (key_hash, member_id, sent_at) VALUES (?, ?, ?)
+     ON CONFLICT (key_hash) DO UPDATE SET sent_at = excluded.sent_at
+     WHERE device_approval_events.sent_at <= ?
+     RETURNING key_hash`,
+  )
+    .bind(keyHash, memberId, now, now - DEVICE_APPROVAL_DEDUP_MS)
+    .first();
+  if (claimed === null) {
+    return null;
+  }
+  return {
+    release: async () => {
+      await env.DB.prepare("DELETE FROM device_approval_events WHERE key_hash = ?").bind(keyHash).run();
     },
   };
 }
