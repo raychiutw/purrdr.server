@@ -414,7 +414,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 - **用量**:入站訊息(含因對方不在線被丟棄的)計數;計數記在每條連線的 attachment,休眠不會掉。有訊息或有 app 連線時每分鐘由 alarm 彙總,以 `POST /v1/relay/usage-report` 回報後台(帶回報 id;失敗用同一個 id 重送,後台以 id 去重;後台回 4xx 的回報丟棄)。app 連線有增減時約 5 秒內補報一次。後台回的 `remaining` 為 0 就以 `4429` 關閉該房間所有連線,房間拒絕新連線直到 UTC 0:00。額度判斷最多落後一個回報週期(約 1 分鐘),超出的量很小,不追溯扣除。
 - **成本**:有 app 連線的房間每分鐘一次 alarm(每天約 1,440 次請求,Free 方案每日 100,000 次的額度要留意同時在線的房間數);只有主機連線、沒有訊息的房間不排 alarm。
 - **日誌**:只有聚合事件(`connect`／`reject`／`close` 的角色與關閉碼、`report` 的訊息數、`report_failed`／`report_dropped`),不記憑證、房間 id、匿名 id、裝置代號、連線 id、IP 與內容。
-- **上線前要填的東西**(由使用者手動,不由 Agent 執行):`cd relay && npx wrangler secret put BACKEND_URL`(後台網址)、`npx wrangler secret put RELAY_REPORT_SECRET`(與後台同一把,見「中繼用量回報密鑰」),stage 加 `--env stage`;`npx wrangler deploy`(stage `--env stage`)。`relay/wrangler.jsonc` 的 `RELAY_TICKET_PUBLIC_KEY` 是公鑰,更換後台簽章金鑰時要同步換。沒設 `BACKEND_URL` 或 `RELAY_REPORT_SECRET` 時不收連線(503),所以它們不列進 `secrets.required`。
+- **上線前要填的東西**(由使用者手動,不由 Agent 執行):`cd relay && npx wrangler secret put BACKEND_URL`(後台網址)、`npx wrangler secret put RELAY_REPORT_SECRET`(與後台同一把,見「中繼用量回報密鑰」),stage 加 `--env stage`;`npx wrangler deploy`(production 手動)。**stage 由 CI 自動部署**(`deploy-stage.yml` 在後台部署後接著部署 `purrdr-relay-stage`),但 stage 的兩個 secret 仍要先由使用者設好。`relay/wrangler.jsonc` 的 `RELAY_TICKET_PUBLIC_KEY` 是公鑰,更換後台簽章金鑰時要同步換。沒設 `BACKEND_URL` 或 `RELAY_REPORT_SECRET` 時不收連線(503),所以它們不列進 `secrets.required`。
 
 ## stage 環境
 
@@ -427,7 +427,7 @@ TestFlight 的 beta app 連 stage 後台,資料與 production 完全分開(決�
 | D1 | `purrdr` | `purrdr-stage` |
 | 推播佇列 | `purrdr-push`、`purrdr-push-dlq` | `purrdr-push-stage`、`purrdr-push-stage-dlq` |
 | 限流 namespace | `1001` | `1002` |
-| 部署 | 使用者手動 | 合併進 `master` 後 CI 自動(見下) |
+| 部署 | 使用者手動 | 合併進 `master` 後 CI 自動(見下;中繼服務 `purrdr-relay-stage` 接在後台之後一併部署) |
 
 stage 的推播走 production APNs(TestFlight 的 build 用 production APNs;環境由 app 在註冊配對時帶 `environment`,後台不另外判斷),bundle id、Team ID 等識別碼與 production 相同,但 stage 用自己的 Apple 金鑰「Purrdr Stage Key」(Key ID `LSSR4KKRU9`,同一把同時啟用 Sign in with Apple 與 APNs〔Sandbox & Production〕),所以 `env.stage` 的 `APPLE_KEY_ID`、`APNS_KEY_ID` 與 production 不同;`.p8` 只在建立時能下載一次,私鑰存在 stage 的 secret `APPLE_PRIVATE_KEY`、`APNS_PRIVATE_KEY`,不進 repo。後台是哪一個由 app 決定,主機服務照 app 傳入的 endpoint 送。
 
