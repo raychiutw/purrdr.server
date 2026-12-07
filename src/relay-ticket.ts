@@ -15,7 +15,8 @@ const ISSUER = "purrdr-backend";
 const AUDIENCE = "purrdr-relay";
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-export type RelayTicket = { ticket: string; expiresAt: string };
+/// `relayUrl` 是中繼服務網址(#87),沒設或不合規格時省略,所以是選用欄位(只增不改,舊 app 忽略)。
+export type RelayTicket = { ticket: string; expiresAt: string; relayUrl?: string };
 
 function invalid(message: string): ApiError {
   return new ApiError(400, "invalid_request", message);
@@ -173,7 +174,27 @@ async function signTicket(
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
     .sign(await importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256"));
-  return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString() };
+  const relayUrl = relayServiceUrl(env);
+  return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString(), ...(relayUrl === null ? {} : { relayUrl }) };
+}
+
+/// 環境設定 `RELAY_URL` 轉成給 app 與主機服務的中繼網址:只收 `wss://` 加網域(可帶連接埠),
+/// 中繼服務的連線路徑是 `/`,所以帶路徑(`/` 以外)、query、fragment 或帳密都視為不合規格,一律回 null(省略欄位,不外洩壞值)。
+export function relayServiceUrl(env: Env): string | null {
+  const raw = env.RELAY_URL?.trim();
+  if (!raw || raw.includes("?") || raw.includes("#")) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "wss:" || url.username !== "" || url.password !== "" || url.pathname !== "/" || url.host === "") {
+    return null;
+  }
+  return `wss://${url.host}`;
 }
 
 /// app 的裝置代號:HMAC-SHA256(金鑰由 `ACCESS_TOKEN_SECRET` 以 HKDF 加獨立標籤導出,訊息是 `裝置 id + 房間 id`)。
