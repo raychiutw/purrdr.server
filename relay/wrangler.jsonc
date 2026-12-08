@@ -6,6 +6,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
+  "preview_urls": false,
   "observability": { "enabled": true },
   "vars": {
     // 驗憑證用的公鑰(SPKI PEM,ES256);對應的私鑰是後台的 RELAY_TICKET_PRIVATE_KEY,公鑰單獨拿到不能做任何事。
@@ -20,6 +21,7 @@
     "stage": {
       "name": "purrdr-relay-stage",
       "workers_dev": true,
+      "preview_urls": false,
       "observability": { "enabled": true },
       "vars": {
         "RELAY_TICKET_PUBLIC_KEY": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIyKwRfDBBHApV7TKi6LvJv9Dqmvk\nZzvaPV7+QZv1/wDDzCWyJLHmD+rxyd7pnvUJMDDDp9dJrUX52yLYwmC0ew==\n-----END PUBLIC KEY-----"
