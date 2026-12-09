@@ -1089,10 +1089,10 @@ describe("標題「workspace · Tab」與分組(#31)", () => {
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  it("帶 tab:標題是「workspace · Tab」,內文仍是 loc-key", async () => {
+  it("帶 tab:標題是 Tab,副標題帶 workspace(#91),內文仍是 loc-key", async () => {
     const { sent, payload } = await sendWith({ tab: "Claude" });
     expect(sent.status).toBe(200);
-    expect(payload.aps.alert).toEqual({ title: "weather-app · Claude", "loc-key": "An agent needs you." });
+    expect(payload.aps.alert).toEqual({ title: "Claude", subtitle: "weather-app", "loc-key": "An agent needs you." });
   });
 
   it("沒帶 tab(舊外掛):標題只有 workspace", async () => {
@@ -1105,9 +1105,9 @@ describe("標題「workspace · Tab」與分組(#31)", () => {
     expect(payload.aps.alert.title).toBe("weather-app");
   });
 
-  it("tab 頭尾空白修掉、控制字元換成空白", async () => {
+  it("tab 頭尾空白修掉、控制字元換成空白(標題是清理後的 Tab)", async () => {
     const { payload } = await sendWith({ tab: "  Co\nde  " });
-    expect(payload.aps.alert.title).toBe("weather-app · Co de");
+    expect(payload.aps.alert.title).toBe("Co de");
   });
 
   it("tab 不是字串或超過 100 字元回 400,不轉 APNs", async () => {

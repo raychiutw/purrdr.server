@@ -20,10 +20,12 @@ import { sealPreview } from "./push-preview";
 /// - 主機服務以同一組密鑰送事件(有新版、已更新、已退回),只能帶事件與版本;同一事件 24 小時只送一次。
 
 const DEVICE_TOKEN = /^[0-9a-f]{64,200}$/;
+/// Agent 種類:小寫英數、底線、連字號,1 到 32 字元(即時動態共用)。
+export const AGENT_KIND = /^[a-z0-9_-]{1,32}$/;
 const PANE_ID = /^[A-Za-z0-9:_.-]{1,64}$/;
 const ENVIRONMENTS = new Set(["production", "sandbox"]);
 /// 外掛可以送的欄位;其他一律拒絕。
-const PUSH_FIELDS = new Set(["key", "workspace", "status", "pane", "tab", "workSeconds", "expiresAt", "preview"]);
+const PUSH_FIELDS = new Set(["key", "workspace", "status", "pane", "tab", "agent", "workSeconds", "expiresAt", "preview"]);
 /// 方案用量通知(#42)可以送的欄位:不帶 workspace、pane、tab。
 const USAGE_PUSH_FIELDS = new Set(["key", "status", "agent", "threshold", "resetsAt", "group", "expiresAt"]);
 const USAGE_AGENTS: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
@@ -38,7 +40,7 @@ const HOST_SERVICE_PUSH_FIELDS = new Set(["key", "event", "version", "expiresAt"
 const DEVICE_APPROVAL_PUSH_FIELDS = new Set(["key", "event", "expiresAt"]);
 /// 測試通知(#19):配對密鑰、事件名與選填的主機名稱，不收 version、pane 等任何其他欄位。
 const TEST_PUSH_FIELDS = new Set(["key", "event", "host_name", "expiresAt"]);
-const MAX_TAB_LENGTH = 100;
+export const MAX_TAB_LENGTH = 100;
 /// 通知內文預覽(#70,最後回覆的開頭):最長字元數;只有「完成」「需要你」收。主機端會先截到約 60 字元。
 const MAX_PREVIEW_LENGTH = 100;
 const PREVIEW_STATUSES: ReadonlySet<string> = new Set([KIND.done, KIND.blocked]);
@@ -46,7 +48,7 @@ const PREVIEW_STATUSES: ReadonlySet<string> = new Set([KIND.done, KIND.blocked])
 const LONG_WORK_SECONDS = 600;
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const MAX_VERSION_LENGTH = 64;
-const MAX_WORKSPACE_LENGTH = 100;
+export const MAX_WORKSPACE_LENGTH = 100;
 const MAX_PUSH_BODY_BYTES = 2048;
 
 /// 每組密鑰每分鐘最多幾則(行為規格 §9.5 的中繼是每 token 每分鐘 20 則;「需要你」不需要那麼多)。
@@ -135,7 +137,7 @@ export async function revokePairing(env: Env, memberId: string, keyHash: string)
 type PushStatus = typeof KIND.blocked | typeof KIND.done | typeof KIND.stuck | typeof KIND.reminder | typeof KIND.queuePaused;
 type HostServiceEvent = "host_service_update_available" | "host_service_updated" | "host_service_update_rolled_back";
 /// `preview`(#70)是對話內容:不存 D1、不寫 log;進佇列前換成加密的 `previewSealed`(明文 `preview` 不進佇列),見 `push-preview.ts`。
-type StatusPush = { kind: "status"; key: string; workspace: string; status: PushStatus; pane: string | null; tab: string | null; workSeconds: number | null; longWork?: boolean; preview?: string; previewSealed?: string };
+type StatusPush = { kind: "status"; key: string; workspace: string; status: PushStatus; pane: string | null; tab: string | null; agent?: string | null; workSeconds: number | null; longWork?: boolean; preview?: string; previewSealed?: string };
 type HostServicePush = { kind: "host_service"; key: string; event: HostServiceEvent; version: string | null };
 /// 使用者在 app 帳號頁按「傳送測試通知」:不是配對的推播種類，不受偏好、去重影響。
 type TestPush = { kind: "test"; key: string; hostName: string | null };
@@ -207,9 +209,21 @@ function readStatusPush(fields: Record<string, unknown>): StatusPush {
   }
   const preview = readOptionalLabel(fields.preview, "preview", MAX_PREVIEW_LENGTH);
   return {
-    kind: "status", key, workspace, status, pane, tab: readOptionalLabel(fields.tab, "tab", MAX_TAB_LENGTH), workSeconds: readWorkSeconds(fields.workSeconds),
+    kind: "status", key, workspace, status, pane, tab: readOptionalLabel(fields.tab, "tab", MAX_TAB_LENGTH), agent: readOptionalAgent(fields.agent),
+    workSeconds: readWorkSeconds(fields.workSeconds),
     ...(preview === null ? {} : { preview }),
   };
+}
+
+/// 選填的 Agent 種類(status 推播的 `agent`,與即時動態的 `agent` 同格式);沒帶回 null。
+export function readOptionalAgent(value: unknown): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value !== "string" || !AGENT_KIND.test(value)) {
+    throw invalid("agent is invalid.");
+  }
+  return value;
 }
 
 /// 選填的工作秒數(`done` 事件,#40):非負整數;沒帶回 null,型別不對回 400。
@@ -255,7 +269,7 @@ function readTestPush(fields: Record<string, unknown>): TestPush {
 
 /// 選填的顯示名稱(測試通知的 `host_name`、推播標題的 `tab`):控制字元(含換行、跳格、Unicode 行／段分隔符)換成空白後修掉頭尾，
 /// 剩下空的當成沒帶;最長 `max` 個字元(以 code point 計)。不是字串或太長回 400。
-function readOptionalLabel(value: unknown, field: string, max: number): string | null {
+export function readOptionalLabel(value: unknown, field: string, max: number): string | null {
   if (value === undefined) {
     return null;
   }
@@ -610,6 +624,14 @@ async function reserveQueuePaused(env: Env, keyHash: string, memberId: string, p
 }
 
 const LONG_WORK_LOC_KEY = "An agent finished a long task.";
+/// 帶 Agent 種類(`loc-args: [agent]`)時改用的 loc-key:`%@` 是 Agent 種類(例如 claude),由 app 的字串表與 Notification Service Extension 轉成顯示名稱。
+const AGENT_LOC_KEYS: Record<string, string> = {
+  "An agent needs you.": "%@ needs you.",
+  "An agent finished.": "%@ finished.",
+  "An agent may be stuck.": "%@ may be stuck.",
+  "An agent is still waiting for you.": "%@ is still waiting for you.",
+  [LONG_WORK_LOC_KEY]: "%@ finished a long task.",
+};
 
 /// 各狀態的固定內文(app 的字串表以 `loc-key` 翻譯)、通知類別與中斷等級。
 /// 「需要你」「仍在等你」用 Time Sensitive;「完成」「可能卡住」用 active,專注模式下不打斷。
@@ -642,16 +664,22 @@ export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostNam
     return deviceApprovalPayload(keyHash, hostName);
   }
   const alert = push.longWork === true ? { ...STATUS_ALERTS.done, locKey: LONG_WORK_LOC_KEY } : STATUS_ALERTS[push.status];
-  // 佇列暫停:標題只放 workspace,Tab 名稱以 loc-args 帶進內文;沒有 Tab 用後備字串。
+  // 佇列暫停:標題只放 workspace,Tab 名稱以 loc-args 帶進內文;沒有 Tab 用後備字串;副標題只放主機名稱(版面不變)。
+  // 其他狀態(#91):標題是 Tab 名稱(沒有就 workspace),副標題是「主機 · workspace」,內文 `loc-args` 帶 Agent 種類(舊訊息沒有 agent 就是 undefined,走不帶參數的 loc-key)。
+  const agent = push.agent ?? null;
+  const agentLocKey = AGENT_LOC_KEYS[alert.locKey];
   const body =
     alert.fallbackLocKey === undefined
-      ? { title: push.tab === null ? push.workspace : `${push.workspace} · ${push.tab}`, "loc-key": alert.locKey }
+      ? agent === null || agentLocKey === undefined
+        ? { title: push.tab ?? push.workspace, "loc-key": alert.locKey }
+        : { title: push.tab ?? push.workspace, "loc-key": agentLocKey, "loc-args": [agent] }
       : push.tab === null
         ? { title: push.workspace, "loc-key": alert.fallbackLocKey }
         : { title: push.workspace, "loc-key": alert.locKey, "loc-args": [push.tab] };
+  const subtitle = alert.fallbackLocKey === undefined ? statusSubtitle(hostName, push.tab === null ? null : push.workspace) : subtitleOf(hostName);
   return {
     aps: {
-      alert: { ...body, ...subtitleOf(hostName), ...(preview === null ? {} : { body: preview }) },
+      alert: { ...body, ...subtitle, ...(preview === null ? {} : { body: preview }) },
       // 讓 app 的 Notification Service Extension 能改寫通知;同一配對同一 workspace 的通知疊在一起(不含主機名稱與 tab)。
       "mutable-content": 1,
       "thread-id": await sha256Hex(`${keyHash}\n${push.workspace}`),
@@ -664,6 +692,12 @@ export async function apnsPayload(push: QueuedPushBody, keyHash: string, hostNam
     ...(push.pane === null ? {} : { pane: push.pane }),
     status: push.status,
   };
+}
+
+/// status 推播的副標題:「主機 · workspace」;沒有主機名稱只放 workspace;`workspace` 為 null(標題已經是 workspace)時只放主機名稱。
+function statusSubtitle(hostName: string | null, workspace: string | null): { subtitle?: string } {
+  const parts = [hostName, workspace].filter((part): part is string => part !== null);
+  return parts.length === 0 ? {} : { subtitle: parts.join(" · ") };
 }
 
 /// 測試通知:像真正的「需要你」(同樣 active、出聲),但標題與內文都說明是測試;文字由 app 的字串表以 `loc-key` 翻譯。

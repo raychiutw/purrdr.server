@@ -1,4 +1,5 @@
 import { ApiError, invalid, readJson, readLimitedJson, rejectUnknownFields, requireKey, requireString } from "./http";
+import { AGENT_KIND, MAX_TAB_LENGTH, MAX_WORKSPACE_LENGTH, readOptionalLabel } from "./push";
 import { pairingKeyHash, requirePairing } from "./pairing";
 import type { ApnsPriority } from "./apns";
 import { deliverLiveActivity } from "./push-delivery";
@@ -14,16 +15,15 @@ const STATE_RANK: Record<AgentState, number> = { waiting: 0, running: 1, done: 2
 export const EXPIRY_MS: Record<AgentState, number> = { running: 2 * 60 * 60_000, waiting: 24 * 60 * 60_000, done: 15 * 60_000 };
 
 const IDENTIFIER = /^[A-Za-z0-9._:-]{1,64}$/;
-const AGENT_KIND = /^[a-z0-9_-]{1,32}$/;
 const ACTIVITY_TOKEN = /^[0-9a-f]{64,200}$/;
-const REPORT_FIELDS = new Set(["key", "agentId", "agent", "state", "approvalId"]);
+const REPORT_FIELDS = new Set(["key", "agentId", "agent", "state", "approvalId", "workspace", "tab"]);
 const TOKEN_FIELDS = new Set(["deviceId", "pushToken", "environment"]);
 const MAX_REPORT_BODY_BYTES = 1024;
 
-type AgentRow = { key_hash: string; agent_id: string; agent: string; state: AgentState; approval_id: string | null; updated_at: number; host_name: string | null };
+type AgentRow = { key_hash: string; agent_id: string; agent: string; state: AgentState; approval_id: string | null; workspace: string | null; tab: string | null; updated_at: number; host_name: string | null };
 
-/// 即時動態的一列(content-state):沒有標題與對話內容;`pairing` + `id` 讓 app 認出是哪台主機的哪個 Agent,`approvalId` 是核准卡識別。
-type ActivityRow = { id: string; agent: string; state: AgentState; host: string | null; pairing: string; approvalId: string | null; updatedAt: number };
+/// 即時動態的一列(content-state):沒有標題與對話內容(`workspace`、`tab` 是使用者取的名稱,有才帶);`pairing` + `id` 讓 app 認出是哪台主機的哪個 Agent,`approvalId` 是核准卡識別。
+type ActivityRow = { id: string; agent: string; state: AgentState; host: string | null; pairing: string; approvalId: string | null; updatedAt: number; workspace?: string; tab?: string };
 
 /// 取出欄位並驗證格式,不符回 400。
 function requireMatching(body: Record<string, unknown>, field: string, pattern: RegExp): string {
@@ -47,14 +47,19 @@ export async function reportAgentState(env: Env, request: Request): Promise<bool
   }
   const approvalId = body.approvalId === undefined || body.approvalId === null ? null : requireMatching(body, "approvalId", IDENTIFIER);
 
+  // 名稱選填:沒帶、null、清理後是空的都當沒帶(存 NULL);不合格式的錯誤訊息不含名稱。
+  const workspace = readOptionalLabel(body.workspace ?? undefined, "workspace", MAX_WORKSPACE_LENGTH);
+  const tab = readOptionalLabel(body.tab ?? undefined, "tab", MAX_TAB_LENGTH);
+
   const keyHash = await pairingKeyHash(key);
   const pairing = await requirePairing(env, keyHash);
   const now = Date.now();
   await env.DB.prepare(
-    `INSERT INTO live_activity_agents (key_hash, agent_id, member_id, agent, state, approval_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-     ON CONFLICT (key_hash, agent_id) DO UPDATE SET agent = excluded.agent, state = excluded.state, approval_id = excluded.approval_id, updated_at = excluded.updated_at`,
+    `INSERT INTO live_activity_agents (key_hash, agent_id, member_id, agent, state, approval_id, updated_at, workspace, tab) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+     ON CONFLICT (key_hash, agent_id) DO UPDATE SET agent = excluded.agent, state = excluded.state, approval_id = excluded.approval_id, updated_at = excluded.updated_at,
+       workspace = excluded.workspace, tab = excluded.tab`,
   )
-    .bind(keyHash, agentId, pairing.member_id, agent, state, state === "waiting" ? approvalId : null, now)
+    .bind(keyHash, agentId, pairing.member_id, agent, state, state === "waiting" ? approvalId : null, now, workspace, tab)
     .run();
   return pushActivity(env, pairing.member_id, now, state === "waiting" ? "10" : "5");
 }
@@ -116,7 +121,7 @@ async function pushActivity(env: Env, memberId: string, now: number, priority: A
     .bind(now - EXPIRY_MS.running, now - EXPIRY_MS.waiting, now - EXPIRY_MS.done, memberId)
     .run();
   const { results: agents } = await env.DB.prepare(
-    `SELECT a.key_hash, a.agent_id, a.agent, a.state, a.approval_id, a.updated_at, p.host_name
+    `SELECT a.key_hash, a.agent_id, a.agent, a.state, a.approval_id, a.workspace, a.tab, a.updated_at, p.host_name
      FROM live_activity_agents a JOIN push_pairings p ON p.key_hash = a.key_hash WHERE a.member_id = ?`,
   )
     .bind(memberId)
@@ -154,6 +159,8 @@ function composePayload(agents: AgentRow[], now: number): Record<string, unknown
     pairing: row.key_hash,
     approvalId: row.approval_id,
     updatedAt: Math.floor(row.updated_at / 1000),
+    ...(row.workspace === null ? {} : { workspace: row.workspace }),
+    ...(row.tab === null ? {} : { tab: row.tab }),
   }));
   const staleDate = Math.floor(Math.min(...shown.map((row) => row.updated_at + EXPIRY_MS[row.state])) / 1000);
   return {

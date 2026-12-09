@@ -172,10 +172,10 @@ describe("POST /v1/live-activity", () => {
     expect(lastContent().rows.map((row) => row.host)).toEqual(["Laptop", "Mac mini"]);
   });
 
-  it("不含對話內容與標題:不接受 title、workspace 等欄位,推播內容只有固定欄位", async () => {
+  it("不含對話內容與標題:不接受 title 等對話欄位,推播內容只有固定欄位", async () => {
     const { key } = await setup();
 
-    for (const field of ["title", "workspace", "prompt", "message", "conversation"]) {
+    for (const field of ["title", "prompt", "message", "conversation"]) {
       expect((await report(key, "agent-1", "running", { [field]: "Fix login bug" })).status).toBe(400);
     }
     setNow(0);
