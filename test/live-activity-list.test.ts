@@ -236,3 +236,116 @@ describe("過期與清除", () => {
     expect(await count("live_activity_list_items")).toBe(0);
   });
 });
+
+describe("送出清單時順手清掉過期列(#92 review)", () => {
+  it("A 送清單時清掉的過期 Agent 在 B 的清單內,B 也要收到 end", async () => {
+    const { me, keyOne, hashOne } = await setup();
+    setNow(0);
+    expect((await putList(me.accessToken, { deviceId: OTHER_DEVICE_ID, items: [{ pairing: hashOne, agentId: "x" }] })).status).toBe(204);
+    await report(keyOne, "x", "running");
+    await report(keyOne, "y", "waiting");
+    const before = callsTo(TOKEN_B).length;
+
+    setNow(3 * HOUR);
+    expect((await putList(me.accessToken, { deviceId: DEVICE_ID, items: [{ pairing: hashOne, agentId: "y" }] })).status).toBe(204);
+
+    expect(callsTo(TOKEN_B).length).toBe(before + 1);
+    expect(lastTo(TOKEN_B).event).toBe("end");
+    expect(rowIdsTo(TOKEN_A)).toEqual(["y"]);
+  });
+
+  it("沒有過期列時,A 送清單不打擾 B", async () => {
+    const { me, keyOne, hashOne } = await setup();
+    setNow(0);
+    expect((await putList(me.accessToken, { deviceId: OTHER_DEVICE_ID, items: [{ pairing: hashOne, agentId: "x" }] })).status).toBe(204);
+    await report(keyOne, "x", "running");
+    const before = callsTo(TOKEN_B).length;
+
+    setNow(MINUTE);
+    expect((await putList(me.accessToken, { deviceId: DEVICE_ID, items: [{ pairing: hashOne, agentId: "x" }] })).status).toBe(204);
+
+    expect(callsTo(TOKEN_B).length).toBe(before);
+  });
+});
+
+describe("檢查後配對被撤銷", () => {
+  it("寫入時 FK 失敗對應成 404 pairing_not_found,不是 500", async () => {
+    const { me, hashOne } = await setup();
+    const original = env.DB.batch.bind(env.DB);
+    vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+      await env.DB.prepare("DELETE FROM push_pairings WHERE key_hash = ?").bind(hashOne).run();
+      return original(statements);
+    });
+
+    const reply = await putList(me.accessToken, { deviceId: DEVICE_ID, items: [{ pairing: hashOne, agentId: "a" }] });
+
+    expect(reply.status).toBe(404);
+    expect((reply.body as any).error.code).toBe("pairing_not_found");
+  });
+});
+
+describe("配對撤銷後卡片要更新(#92 review)", () => {
+  async function seed() {
+    const ctx = await setup();
+    setNow(0);
+    await putList(ctx.me.accessToken, { deviceId: DEVICE_ID, items: [{ pairing: ctx.hashOne, agentId: "a" }, { pairing: ctx.hashTwo, agentId: "b" }] });
+    await putList(ctx.me.accessToken, { deviceId: OTHER_DEVICE_ID, items: [{ pairing: ctx.hashOne, agentId: "a" }] });
+    await report(ctx.keyOne, "a", "running");
+    await report(ctx.keyTwo, "b", "running");
+    return ctx;
+  }
+
+  it("DELETE push-pairings:清單內還有有效列就推剩下的,清單內沒有了就推 end", async () => {
+    const { me, hashOne } = await seed();
+    const beforeA = callsTo(TOKEN_A).length;
+    const beforeB = callsTo(TOKEN_B).length;
+
+    expect((await api("DELETE", `/v1/members/me/push-pairings/${hashOne}`, { accessToken: me.accessToken })).status).toBe(204);
+
+    expect(callsTo(TOKEN_A).length).toBe(beforeA + 1);
+    expect(lastTo(TOKEN_A).event).toBe("update");
+    expect(rowIdsTo(TOKEN_A)).toEqual(["b"]);
+    expect(callsTo(TOKEN_B).length).toBe(beforeB + 1);
+    expect(lastTo(TOKEN_B).event).toBe("end");
+  });
+
+  it("沒清單的裝置(自動挑選)少了被撤銷配對的列就更新", async () => {
+    const me = await member();
+    const keyOne = pairingKey();
+    const keyTwo = pairingKey();
+    expect((await register(me.accessToken, keyOne, { deviceId: DEVICE_ID, kinds: ["blocked"], name: "Mac mini" })).status).toBe(201);
+    expect((await register(me.accessToken, keyTwo, { deviceId: DEVICE_ID, kinds: ["blocked"], name: "Studio" })).status).toBe(201);
+    expect((await putToken(me.accessToken, DEVICE_ID, TOKEN_A)).status).toBe(204);
+    setNow(0);
+    await report(keyOne, "a", "running");
+    await report(keyTwo, "b", "running");
+    const before = callsTo(TOKEN_A).length;
+
+    expect((await api("DELETE", `/v1/members/me/push-pairings/${await hashOf(keyOne)}`, { accessToken: me.accessToken })).status).toBe(204);
+
+    expect(callsTo(TOKEN_A).length).toBe(before + 1);
+    expect(rowIdsTo(TOKEN_A)).toEqual(["b"]);
+  });
+
+  it("DELETE push-devices/{deviceId}(遠端關閉):受影響的清單裝置收到更新", async () => {
+    const { me } = await seed();
+    const beforeB = callsTo(TOKEN_B).length;
+
+    expect((await api("DELETE", `/v1/members/me/push-devices/${DEVICE_ID}`, { accessToken: me.accessToken })).status).toBe(204);
+
+    expect(callsTo(TOKEN_B).length).toBe(beforeB + 1);
+    expect(lastTo(TOKEN_B).event).toBe("end");
+    expect(lastTo(TOKEN_A).event).toBe("end");
+  });
+
+  it("撤銷與清單、Agent 無關的配對不推", async () => {
+    const { me } = await seed();
+    const extra = pairingKey();
+    expect((await register(me.accessToken, extra, { deviceId: OTHER_DEVICE_ID, kinds: ["blocked"], name: "Extra" })).status).toBe(201);
+    const before = identityProviders.apnsCalls.length;
+
+    expect((await api("DELETE", `/v1/members/me/push-pairings/${await hashOf(extra)}`, { accessToken: me.accessToken })).status).toBe(204);
+
+    expect(identityProviders.apnsCalls.length).toBe(before);
+  });
+});

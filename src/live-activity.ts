@@ -151,6 +151,19 @@ export async function putActivityList(env: Env, memberId: string, request: Reque
     }
   }
   const now = Date.now();
+  try {
+    await writeList(env, memberId, deviceId, items, now);
+  } catch (error) {
+    // 檢查與寫入之間配對被撤銷:FK 失敗,對應成 404 而不是 500。
+    if (error instanceof Error && /FOREIGN KEY/i.test(error.message)) {
+      throw new ApiError(404, "pairing_not_found", "This pairing isn't registered.");
+    }
+    throw error;
+  }
+  await pushActivity(env, memberId, now, "5", [], deviceId);
+}
+
+async function writeList(env: Env, memberId: string, deviceId: string, items: Array<{ keyHash: string; agentId: string }>, now: number): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM live_activity_lists WHERE device_id = ?").bind(deviceId),
     env.DB.prepare("INSERT INTO live_activity_lists (device_id, member_id, updated_at) VALUES (?, ?, ?)").bind(deviceId, memberId, now),
@@ -158,7 +171,6 @@ export async function putActivityList(env: Env, memberId: string, request: Reque
       env.DB.prepare("INSERT INTO live_activity_list_items (device_id, position, key_hash, agent_id, member_id) VALUES (?, ?, ?, ?, ?)").bind(deviceId, position, item.keyHash, item.agentId, memberId),
     ),
   ]);
-  await pushActivity(env, memberId, now, "5", [], deviceId);
 }
 
 /// 排程:清掉過期的列,有變動的會員推出更新(全部過期就結束)。有清單的裝置只在清單內有項目被清掉時才推。
@@ -172,6 +184,33 @@ export async function sweepExpiredActivities(env: Env): Promise<void> {
   }
 }
 
+/// 撤銷配對會連鎖刪掉 Agent 列與清單項目,所以要在刪除前記下受影響的裝置,刪除後再推。
+/// `deviceIds`:清單內有這些配對項目的裝置(清單被連鎖清掉後可能變空,要推剩下的或 end);`auto`:有 Agent 列被清掉(沒清單的裝置要更新)。
+export type RevokeScope = { deviceIds: string[]; auto: boolean };
+
+/// 撤銷配對前呼叫:找出這個會員受影響的裝置。
+export async function activityScopeOfPairings(env: Env, memberId: string, keyHashes: string[]): Promise<RevokeScope> {
+  if (keyHashes.length === 0) {
+    return { deviceIds: [], auto: false };
+  }
+  const marks = keyHashes.map(() => "?").join(", ");
+  const { results: devices } = await env.DB.prepare(`SELECT DISTINCT device_id FROM live_activity_list_items WHERE member_id = ? AND key_hash IN (${marks})`)
+    .bind(memberId, ...keyHashes)
+    .all<{ device_id: string }>();
+  const agent = await env.DB.prepare(`SELECT 1 FROM live_activity_agents WHERE member_id = ? AND key_hash IN (${marks}) LIMIT 1`)
+    .bind(memberId, ...keyHashes)
+    .first();
+  return { deviceIds: devices.map((row) => row.device_id), auto: agent !== null };
+}
+
+/// 撤銷配對後呼叫:對受影響的裝置推更新(剩下的列,沒有就 end)。
+export async function refreshAfterRevoke(env: Env, memberId: string, scope: RevokeScope): Promise<void> {
+  if (scope.deviceIds.length === 0 && !scope.auto) {
+    return;
+  }
+  await pushActivity(env, memberId, Date.now(), "5", [], undefined, scope);
+}
+
 /// `updated_at` 已到期的條件;參數依序是 running、waiting、done 的截止時間(含)。
 const EXPIRED_SQL = "((state = 'running' AND updated_at <= ?1) OR (state = 'waiting' AND updated_at <= ?2) OR (state = 'done' AND updated_at <= ?3))";
 
@@ -181,7 +220,7 @@ const itemId = (keyHash: string, agentId: string): string => `${keyHash}/${agent
 /// 清掉這個會員過期的列、合成目前的內容、推給他的權杖;沒有權杖時只清不推。
 /// - 沒送過清單的裝置:自動挑選(最多 5 列),每次都推。
 /// - 有清單的裝置:只合成清單內的項目;`changed`(這次回報的、被清掉的 Agent)與清單無關時不推;空清單不推(結束只在送出清單時做)。
-/// - `onlyDeviceId`:只推這支裝置,且不論有沒有變動都推(送出清單時用)。
+/// - `onlyDeviceId`(送出清單時用):這支裝置不論有沒有變動都推;其他裝置只在這次清掉了過期列且受影響時才推。
 async function pushActivity(
   env: Env,
   memberId: string,
@@ -189,6 +228,7 @@ async function pushActivity(
   priority: ApnsPriority,
   changed: Array<{ keyHash: string; agentId: string }>,
   onlyDeviceId?: string,
+  refresh?: RevokeScope,
 ): Promise<boolean> {
   const { results: expired } = await env.DB.prepare(`DELETE FROM live_activity_agents WHERE member_id = ?4 AND ${EXPIRED_SQL} RETURNING key_hash, agent_id`)
     .bind(now - EXPIRY_MS.running, now - EXPIRY_MS.waiting, now - EXPIRY_MS.done, memberId)
@@ -210,16 +250,21 @@ async function pushActivity(
   let autoPayload: Record<string, unknown> | undefined;
   let delivered = false;
   for (const token of tokens) {
-    if (onlyDeviceId !== undefined && token.device_id !== onlyDeviceId) {
+    const isTarget = onlyDeviceId !== undefined && token.device_id === onlyDeviceId;
+    // 送出清單時順手清掉過期列:目標裝置一定推;其他裝置只在受影響時才推(沒清單的看有沒有清掉列,有清單的看清單內有沒有被清掉的項目)。
+    if (onlyDeviceId !== undefined && !isTarget && expired.length === 0) {
       continue;
     }
     const list = lists.get(token.device_id);
+    if (refresh !== undefined && !(list === undefined ? refresh.auto : refresh.deviceIds.includes(token.device_id))) {
+      continue;
+    }
     let payload: Record<string, unknown>;
     if (list === undefined) {
       autoPayload ??= composePayload(agents, now);
       payload = autoPayload;
     } else {
-      if (onlyDeviceId === undefined && !list.some((id) => changedIds.has(id))) {
+      if (!isTarget && refresh === undefined && !list.some((id) => changedIds.has(id))) {
         continue;
       }
       const wanted = new Set(list);
