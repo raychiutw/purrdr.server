@@ -117,6 +117,8 @@ export async function mergeMembers(
       env.DB.prepare("UPDATE host_presence SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("UPDATE live_activity_agents SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("UPDATE live_activity_tokens SET member_id = ? WHERE member_id = ?").bind(S, L),
+      env.DB.prepare("UPDATE live_activity_lists SET member_id = ? WHERE member_id = ?").bind(S, L),
+      env.DB.prepare("UPDATE live_activity_list_items SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("UPDATE push_delivered_messages SET member_id = ? WHERE member_id = ?").bind(S, L),
       env.DB.prepare("UPDATE push_delivery_failures SET member_id = ? WHERE member_id = ?").bind(S, L),
       // 每日則數:同一天兩邊都有就相加、通知旗標取較大,避免合併後多出額度。
