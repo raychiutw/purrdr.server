@@ -117,7 +117,7 @@ describe("排隊內容", () => {
     expect(text).not.toContain(key);
     expect(text).toContain(keyHash);
     expect(Object.keys(enqueued[0]!).sort()).toEqual(["expiresAt", "id", "keyHash", "push"]);
-    expect(enqueued[0]!.push).toEqual({ kind: "status", workspace: "weather-app", status: "blocked", pane: "w2:p1", tab: "Claude", workSeconds: null });
+    expect(enqueued[0]!.push).toEqual({ kind: "status", workspace: "weather-app", status: "blocked", pane: "w2:p1", tab: "Claude", agent: null, workSeconds: null });
   });
 });
 
