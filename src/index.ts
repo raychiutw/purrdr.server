@@ -14,7 +14,7 @@ import {
 } from "./members";
 import { syncHosts } from "./host-sync";
 import { mergeMembers, mergeSummary } from "./merge";
-import { reportAgentState, registerActivityToken, removeActivityToken, sweepExpiredActivities } from "./live-activity";
+import { reportAgentState, registerActivityToken, removeActivityToken, putActivityList, sweepExpiredActivities } from "./live-activity";
 import { detectOfflineHosts, receiveHeartbeat } from "./presence";
 import { registerPairing, revokePairing, sendPush } from "./push";
 import { consumePushBatch } from "./push-consumer";
@@ -198,6 +198,9 @@ async function route(request: Request, env: Env): Promise<Response> {
       return new Response(null, { status: 204 });
     case "DELETE /v1/members/me/live-activity-token":
       await removeActivityToken(env, await authenticate(env, request), url.searchParams.get("deviceId"));
+      return new Response(null, { status: 204 });
+    case "PUT /v1/members/me/live-activity-list":
+      await putActivityList(env, await authenticate(env, request), request);
       return new Response(null, { status: 204 });
     case "POST /v1/live-activity":
       return json({ delivered: await reportAgentState(env, request) });
