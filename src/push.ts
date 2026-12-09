@@ -7,6 +7,7 @@ import { deliverToApns, subtitleOf } from "./apns";
 import { dailyLimit, hasReachedDailyLimit, nextUtcMidnight, utcDay } from "./daily-limit";
 import { acceptsKind, pairingKeyHash, pairingRevoked, requirePairing, type Pairing } from "./pairing";
 import { deliverWithDailyLimit } from "./push-delivery";
+import { activityScopeOfPairings, refreshAfterRevoke } from "./live-activity";
 import { presencePayload, type PresenceKind } from "./presence";
 import { enqueuePush, pushQueueEnabled } from "./push-queue";
 import { sealPreview } from "./push-preview";
@@ -129,7 +130,9 @@ export async function registerPairing(env: Env, memberId: string, request: Reque
 
 /// DELETE /v1/members/me/push-pairings/{keyHash}:撤銷(只刪自己的;不存在也算成功)。不需要有效訂閱。
 export async function revokePairing(env: Env, memberId: string, keyHash: string): Promise<void> {
+  const scope = await activityScopeOfPairings(env, memberId, [keyHash]);
   await env.DB.prepare("DELETE FROM push_pairings WHERE key_hash = ? AND member_id = ?").bind(keyHash, memberId).run();
+  await refreshAfterRevoke(env, memberId, scope);
 }
 
 // MARK: - 送推播(主機外掛)

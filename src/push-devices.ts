@@ -1,5 +1,6 @@
 import { ApiError, invalid, optionalString, readJson, readOptionalBoolean } from "./http";
 import { iconView, MAX_HOST_NAME_LENGTH, readIcon, readLabel, type HostIcon } from "./host-label";
+import { activityScopeOfPairings, refreshAfterRevoke } from "./live-activity";
 import { activeKindCodes, readKinds, storedKinds } from "./push-kinds";
 
 /// 通知裝置(purrdr.server#5):同一支裝置在多台主機的配對以 device id 歸成一台裝置。
@@ -220,6 +221,7 @@ async function requirePairingsOfDevice(env: Env, memberId: string, normalizedDev
 export async function revokeDevice(env: Env, memberId: string, deviceId: string): Promise<void> {
   const keyHashes = (await requirePairingsOfDevice(env, memberId, deviceId.toLowerCase())).map((pairing) => pairing.keyHash);
   const now = Date.now();
+  const scope = await activityScopeOfPairings(env, memberId, keyHashes);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM revoked_push_pairings WHERE revoked_at < ?").bind(now - REVOKED_PAIRING_RETENTION_MS),
     ...keyHashes.flatMap((keyHash) => [
@@ -227,6 +229,7 @@ export async function revokeDevice(env: Env, memberId: string, deviceId: string)
       env.DB.prepare("DELETE FROM push_pairings WHERE key_hash = ? AND member_id = ?").bind(keyHash, memberId),
     ]),
   ]);
+  await refreshAfterRevoke(env, memberId, scope);
 }
 
 /// PATCH /v1/members/me/push-devices/{deviceId}:改名(body `{ name }`)。
