@@ -30,8 +30,6 @@
   "vars": {
     // 推播走佇列的開關(#52、#55):"true" 入佇列、由消費端送 APNs;"false" 直接送。測試環境固定 "false"(vitest.config.ts)。
     "PUSH_QUEUE_ENABLED": "true",
-    // 中繼服務網址(#87):領中繼憑證時以 relayUrl 回給 app 與主機服務。格式 wss://purrdr-relay.<子網域>.workers.dev(不帶路徑);空字串 = 還沒設定,回應省略 relayUrl。
-    "RELAY_URL": "wss://purrdr-relay.lean-lean.workers.dev",
     // Sign in with Apple 的 client_id:原生 app 就是 bundle id(ID token 的 aud)。
     "APPLE_CLIENT_ID": "com.raychiu.purrdr",
     // Apple Developer Team ID(與 Xcode 專案的 DEVELOPMENT_TEAM 相同)。
@@ -100,7 +98,6 @@
       // 識別碼多半與 production 相同(beta app 是同一個 bundle id,走 production APNs);只有 APPLE_KEY_ID、APNS_KEY_ID 是 stage 自己的金鑰「Purrdr Stage Key」(同一把同時給 Sign in with Apple 與 APNs)。
       "vars": {
         "PUSH_QUEUE_ENABLED": "true",
-        "RELAY_URL": "wss://purrdr-relay-stage.lean-lean.workers.dev",
         "APPLE_CLIENT_ID": "com.raychiu.purrdr",
         "APPLE_TEAM_ID": "8Z6WVFJ574",
         "APPLE_KEY_ID": "LSSR4KKRU9",
