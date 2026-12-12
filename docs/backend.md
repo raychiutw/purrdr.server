@@ -420,7 +420,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 `relay/` 是獨立的 Worker(`purrdr-relay`,stage 是 `purrdr-relay-stage`),有自己的 `wrangler.jsonc`、型別與測試;不連 D1、不存會員資料。測試與型別檢查已併進 `npm test`、`npm run typecheck`(也可單獨跑 `npm run test:relay`、`npm run typecheck:relay`;改了 `relay/wrangler.jsonc` 後 `npm run types:relay`)。
 
 - **連線**:`GET /`,`Upgrade: websocket`,`Authorization: Bearer <憑證>`(後台 #75 發的 2 分鐘憑證)。驗簽名(公鑰是 `RELAY_TICKET_PUBLIC_KEY`,與後台私鑰成對)、到期、發行者與對象、欄位格式;只在升級時檢查,撤銷不踢已連線的人。錯誤:非升級請求 426、憑證不對 401 `invalid_relay_ticket`、沒設好 503 `relay_unavailable`、app 裝置數已滿 409 `relay_device_limit`、額度用完 429 `relay_quota_exhausted`(帶 `Retry-After`,到下一個 UTC 0:00)。
-- **房間**:每台主機一個 Durable Object(Hibernation、SQLite-backed,房間名稱是憑證裡的房間 id)。主機單連線,新的取代舊的(舊的以 `4000` 關閉);app 最多 3 個裝置,同一個裝置代號重連取代自己(舊的 `4000`)。
+- **房間**:每台主機一個 Durable Object(Hibernation、SQLite-backed,房間名稱是憑證裡的房間 id)。主機單連線,新的取代舊的(舊的以 `4000` 關閉);app 最多 3 個裝置,同一個裝置代號重連取代自己(舊的 `4000`)。取房間時帶 `locationHint: "apac-ne"`:房間建在第一次取用附近的機房且之後不搬，指定東北亞(實際多落在東京、大阪、首爾)免得偶然從別處的第一個連線決定落點。這是 best effort,不保證落在特定國家(Cloudflare 能保證的只有 `eu`、`us`、`fedramp`;台灣機房不放 Durable Object),也只影響新建的房間，已存在的房間不會搬家。
 - **資料格式**:資料一律是二進位訊息(文字訊息以 `1003` 關閉,協定 ping 例外)。app → 主機:中繼在前面接 16 位元組的連線 id;主機 → app:主機在前面接 16 位元組的連線 id,中繼拿掉前綴再轉給那一條。中繼不解讀內容,也不暫存;對方不在線就丟棄並回報。
 - **控制訊息**(文字 JSON):給 app `{"type":"peer","state":"up"|"down"}`(主機上線／離線,剛連上時先告知目前狀態);給主機 `{"type":"app","state":"up"|"down","id":"<連線 id,32 位 hex>"}`(剛連上時先收到目前所有 app);丟棄回報 `{"type":"dropped","reason":"host_offline"}`(給 app)與 `{"type":"dropped","reason":"app_offline","id":"…"}`(給主機)。主機被新連線取代時 app 不會收到 `down`。
 - **協定 ping**:文字訊息 `ping` 由執行環境自動回 `pong`,不喚醒 Durable Object、不計數。

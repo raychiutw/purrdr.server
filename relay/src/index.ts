@@ -11,6 +11,7 @@ const ISSUER = "purrdr-backend";
 const AUDIENCE = "purrdr-relay";
 const HEX_32 = /^[0-9a-f]{32}$/;
 const HEX_64 = /^[0-9a-f]{64}$/;
+const ROOM_LOCATION_HINT: DurableObjectLocationHint = "apac-ne";
 
 export type VerifiedTicket = { role: "host" | "app"; room: string; sub: string; dev: string | null };
 
@@ -69,7 +70,9 @@ export default {
       const forwarded = new Request("https://room.internal/connect", {
         headers: { upgrade: "websocket", "x-relay-role": ticket.role, "x-relay-room": ticket.room, "x-relay-sub": ticket.sub, ...(ticket.dev ? { "x-relay-dev": ticket.dev } : {}) },
       });
-      return await env.ROOM.get(env.ROOM.idFromName(ticket.room)).fetch(forwarded);
+      // 房間建在第一次 get() 附近的機房且不再搬;使用者在台灣，指定東北亞，不讓偶然從別處的第一個連線決定落點。
+      // Hint 是 best effort,只對新建的房間生效;已存在的房間不會因此搬家。
+      return await env.ROOM.get(env.ROOM.idFromName(ticket.room), { locationHint: ROOM_LOCATION_HINT }).fetch(forwarded);
     } catch (error) {
       if (error instanceof RelayError) {
         console.log(JSON.stringify({ event: "reject", code: error.code }));
