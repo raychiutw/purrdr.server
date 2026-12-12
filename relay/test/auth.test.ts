@@ -1,6 +1,7 @@
+import { env } from "cloudflare:workers";
 import { generateKeyPair } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connect, DEV_1, openHost, ROOM, ticket } from "./helpers";
+import { backend, connect, CURRENT_KID, DEV_1, jwksCacheExpired, openHost, PREVIOUS_KID, previousKeyOptions, ROOM, ticket } from "./helpers";
 
 /// 升級連線時驗憑證(purrdr.server#77、ADR-0019):簽名、到期、發行者、對象與內容欄位;從 HTTP 入口驗證。
 
@@ -93,5 +94,100 @@ describe("憑證", () => {
     const response = await exports.default.fetch("https://relay.test/", { headers: { authorization: `Bearer ${await ticket()}` } });
 
     expect(response.status).toBe(426);
+  });
+});
+
+describe("公鑰清單(purrdr.server#96)", () => {
+  it("清單有快取:連續多次連線只抓一次清單", async () => {
+    jwksCacheExpired();
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const { response } = await connect(await ticket({ room: `${attempt}`.repeat(32) }));
+      expect(response.status).toBe(101);
+    }
+
+    expect(backend.jwksCalls).toBe(1);
+  });
+
+  it("快取過期後重新抓清單", async () => {
+    jwksCacheExpired(10);
+    await connect(await ticket());
+    jwksCacheExpired(16);
+
+    await connect(await ticket());
+
+    expect(backend.jwksCalls).toBe(2);
+  });
+
+  it("換金鑰期間:清單同時列出新舊金鑰,新舊金鑰簽的憑證都能通過", async () => {
+    jwksCacheExpired();
+    backend.jwksKeys = [JSON.parse(env.TEST_RELAY_TICKET_PUBLIC_JWK), JSON.parse(env.TEST_RELAY_TICKET_PREVIOUS_PUBLIC_JWK)];
+
+    const fresh = await connect(await ticket({ room: "3".repeat(32) }));
+    const old = await connect(await ticket({ room: "4".repeat(32), ...(await previousKeyOptions()) }));
+
+    expect(fresh.response.status).toBe(101);
+    expect(old.response.status).toBe(101);
+  });
+
+  it("快取還沒過期時遇到新的 kid:重新抓清單後通過(後台剛換金鑰)", async () => {
+    jwksCacheExpired(10);
+    await connect(await ticket());
+    expect(backend.jwksCalls).toBe(1);
+    backend.jwksKeys = [JSON.parse(env.TEST_RELAY_TICKET_PUBLIC_JWK), JSON.parse(env.TEST_RELAY_TICKET_PREVIOUS_PUBLIC_JWK)];
+    jwksCacheExpired(10.6);
+
+    const { response } = await connect(await ticket({ ...(await previousKeyOptions()) }));
+
+    expect(response.status).toBe(101);
+    expect(backend.jwksCalls).toBe(2);
+  });
+
+  it("清單裡沒有的 kid 被拒,而且短時間內不會因此反覆抓清單", async () => {
+    jwksCacheExpired(10);
+    await connect(await ticket());
+    expect(backend.jwksCalls).toBe(1);
+
+    await rejected(await ticket({ kid: "unknown-kid" }));
+    await rejected(await ticket({ kid: "unknown-kid" }));
+
+    expect(backend.jwksCalls).toBe(1);
+  });
+
+  it("沒有 kid 的憑證被拒", async () => {
+    await rejected(await ticket({ kid: null }));
+  });
+
+  it("kid 對得上但簽章不是那把金鑰簽的被拒", async () => {
+    const { privateKey } = await generateKeyPair("ES256");
+
+    await rejected(await ticket({ privateKey, kid: CURRENT_KID }));
+    await rejected(await ticket({ ...(await previousKeyOptions()), kid: CURRENT_KID }));
+  });
+
+  it("清單沒列出舊金鑰時,舊金鑰簽的憑證被拒", async () => {
+    jwksCacheExpired(10);
+    backend.jwksKeys = [JSON.parse(env.TEST_RELAY_TICKET_PUBLIC_JWK)];
+
+    await rejected(await ticket({ ...(await previousKeyOptions()) }));
+    expect(PREVIOUS_KID).not.toBe(CURRENT_KID);
+  });
+
+  it("後台連不上又沒有快取:回 503 relay_unavailable", async () => {
+    jwksCacheExpired(120);
+    backend.jwksStatus = 500;
+
+    await rejected(await ticket(), 503, "relay_unavailable");
+  });
+
+  it("後台連不上但有舊快取:繼續用舊清單驗證", async () => {
+    jwksCacheExpired(10);
+    await connect(await ticket());
+    backend.jwksStatus = 500;
+    jwksCacheExpired(16);
+
+    const { response } = await connect(await ticket({ room: "5".repeat(32) }));
+
+    expect(response.status).toBe(101);
   });
 });

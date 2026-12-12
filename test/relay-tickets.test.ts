@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { decodeJwt, importJWK, jwtVerify, SignJWT } from "jose";
+import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, signInWithApple } from "./fakes";
 
@@ -488,5 +488,55 @@ describe("相關行為", () => {
 
     expect(statuses.slice(0, 60).every((status) => status === 401)).toBe(true);
     expect(statuses).toContain(429);
+  });
+});
+
+describe("公鑰清單(JWKS)與憑證的 kid(purrdr.server#96)", () => {
+  type PublicJwk = { kty: string; crv: string; x: string; y: string; kid: string; alg: string; use: string; d?: string };
+
+  async function jwks() {
+    return api("GET", "/v1/relay/jwks");
+  }
+
+  it("不用登入就能取得清單,同時列出目前與前一把金鑰,且不含私鑰", async () => {
+    const response = await jwks();
+
+    expect(response.status).toBe(200);
+    const keys = response.body.keys as PublicJwk[];
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys.map((key) => key.kid)).size).toBe(2);
+    for (const key of keys) {
+      expect(key).toMatchObject({ kty: "EC", crv: "P-256", alg: "ES256", use: "sig" });
+      expect(key.d).toBeUndefined();
+    }
+    expect(response.headers.get("cache-control")).toContain("max-age");
+  });
+
+  it("發出的憑證帶 kid,且能用清單中對應 kid 的公鑰驗證", async () => {
+    const me = await enabledMember();
+    const { key } = await pairing(me);
+
+    const issued = await hostTicket(key);
+    const header = decodeProtectedHeader(issued.body.ticket);
+    const keys = (await jwks()).body.keys as PublicJwk[];
+    const matching = keys.find((candidate) => candidate.kid === header.kid);
+
+    expect(header.alg).toBe("ES256");
+    expect(matching).toBeDefined();
+    const publicKey = await importJWK(matching!, "ES256");
+    await jwtVerify(issued.body.ticket, publicKey, { issuer: "purrdr-backend", audience: "purrdr-relay", algorithms: ["ES256"] });
+  });
+
+  it("沒設簽章金鑰時清單回 503 relay_unavailable", async () => {
+    const original = env.RELAY_TICKET_PRIVATE_KEY;
+    env.RELAY_TICKET_PRIVATE_KEY = undefined;
+    try {
+      const response = await jwks();
+
+      expect(response.status).toBe(503);
+      expect(response.body.error.code).toBe("relay_unavailable");
+    } finally {
+      env.RELAY_TICKET_PRIVATE_KEY = original;
+    }
   });
 });

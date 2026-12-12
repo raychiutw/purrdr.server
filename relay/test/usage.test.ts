@@ -1,19 +1,13 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bytes, connect, DEV_1, DEV_2, FakeBackend, openApp, openHost, ROOM, roomStub, SUB, ticket, toApp } from "./helpers";
+import { backend, bytes, connect, DEV_1, DEV_2, openApp, openHost, ROOM, roomStub, SUB, ticket, toApp } from "./helpers";
 
 /// 用量計數與回報、額度用完(purrdr.server#77、ADR-0019):入站訊息計數、每分鐘回報後台(#76)、額度用完的關閉碼與 UTC 0:00 恢復、日誌只留聚合數字。
 /// 從 HTTP 入口開 WebSocket;後台是假的;alarm 用 runDurableObjectAlarm 觸發。
 
-const backend = new FakeBackend();
-
-beforeEach(() => {
-  backend.install();
-});
 
 afterEach(() => {
-  backend.uninstall();
   vi.restoreAllMocks();
 });
 
