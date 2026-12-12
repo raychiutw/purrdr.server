@@ -12,9 +12,19 @@ afterEach(() => {
 
 const DEVICE = "device-aaaa-1111";
 
+/// 沒綁定 Cloudflare 帳號不發憑證(ADR-0021),所以測試的會員先直接寫入綁定。
+async function bindCloudflare(memberId: string) {
+  await env.DB.prepare(
+    "INSERT INTO relay_bindings (member_id, cf_account_id, relay_url, relay_version, updated_device_id, updated_at) VALUES (?, ?, ?, '1.0.0', ?, ?)",
+  )
+    .bind(memberId, "a".repeat(32), "wss://purrdr-relay.test.workers.dev", DEVICE, Date.now())
+    .run();
+}
+
 async function member(subject = "apple-user-1") {
   const signIn = await signInWithApple(subject);
   const id = signIn.body.member.id as string;
+  await bindCloudflare(id);
   return { accessToken: signIn.body.accessToken as string, id };
 }
 

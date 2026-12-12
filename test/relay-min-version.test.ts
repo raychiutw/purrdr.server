@@ -112,14 +112,14 @@ describe("最低中繼版本", () => {
     expect(bound.body.binding.updateRequired).toBe(true);
   });
 
-  it("沒綁定的會員領憑證:不帶標註,也不回 relayUrl", async () => {
+  it("沒綁定的會員領憑證:拒發 409 relay_not_bound", async () => {
     await withMinimum("1.2.0");
     const me = await member();
 
-    const { app } = await tickets(me);
+    const { app, host } = await tickets(me);
 
-    expect(app.status).toBe(200);
-    expect(app.body).not.toHaveProperty("relayUrl");
-    expect(app.body).not.toHaveProperty("updateRequired");
+    expect(app.status).toBe(409);
+    expect(host.status).toBe(409);
+    expect(app.body.error.code).toBe("relay_not_bound");
   });
 });

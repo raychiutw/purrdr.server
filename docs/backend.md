@@ -46,8 +46,8 @@ npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configurat
 | `PUT /v1/members/me/relay-binding` | 存取權杖 | 綁定或更新綁定(#98):body `{ accountId(32 位小寫 hex), relayUrl(wss://網域), relayVersion(1–64 字元), deviceId(自己沒撤銷的裝置,否則 404 `device_not_found`) }`,回 `{ binding }`。換帳號時清掉舊帳號的權杖清單 |
 | `DELETE /v1/members/me/relay-binding` | 存取權杖 | 解綁(冪等,回 204),權杖清單一併清掉 |
 | `POST /v1/members/me/relay-binding/tokens` | 存取權杖 | 回報權杖(#98):body `{ tokenId, expiresAt(ISO 8601 或 null), deviceId }`;同一 `tokenId` 只記一筆(重報更新到期日與裝置)。沒綁定回 409 `relay_not_bound`;回 `{ binding }` |
-| `POST /v1/members/me/relay-tickets` | 存取權杖 | app 領中繼憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己、沒撤銷的裝置)。回 `{ ticket, expiresAt, relayUrl? }`;憑證 2 分鐘到期,只放匿名 id、房間 id、角色 `app`、裝置代號與時間。`relayUrl`(#98)是這位會員綁定的中繼網址 `wss://<網域>`(不帶路徑,連線路徑就是 `/`);沒綁定或已解綁就省略這個欄位(不是 `null`),主機當成「還沒開通」。會員的中繼版本低於最低中繼版本時憑證照發,另帶 `updateRequired: true` 與 `minRelayVersion`(#100);不需要更新就**省略**這兩個欄位(不是 `false`)。不檢查營運者開通、每日額度與裝置數(每台主機最多 3 支裝置由中繼服務本身把關,ADR-0019、ADR-0021)。錯誤碼見下表 |
-| `POST /v1/relay/host-ticket` | 中繼配對金鑰 | 主機服務領中繼憑證:body `{ key }`(金鑰 64 位小寫 hex)。回 `{ ticket, expiresAt, relayUrl?, updateRequired?, minRelayVersion? }`,角色 `host`;`relayUrl`、`updateRequired`、`minRelayVersion` 同上。不受裝置數上限影響 |
+| `POST /v1/members/me/relay-tickets` | 存取權杖 | app 領中繼憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己、沒撤銷的裝置)。回 `{ ticket, expiresAt, relayUrl }`;憑證 2 分鐘到期,只放匿名 id、房間 id、角色 `app`、裝置代號與時間。`relayUrl`(#98)是這位會員綁定的中繼網址 `wss://<網域>`(不帶路徑,連線路徑就是 `/`);沒綁定或已解綁回 409 `relay_not_bound`,不發憑證。會員的中繼版本低於最低中繼版本時憑證照發,另帶 `updateRequired: true` 與 `minRelayVersion`(#100);不需要更新就**省略**這兩個欄位(不是 `false`)。不檢查營運者開通、每日額度與裝置數(每台主機最多 3 支裝置由中繼服務本身把關,ADR-0019、ADR-0021)。錯誤碼見下表 |
+| `POST /v1/relay/host-ticket` | 中繼配對金鑰 | 主機服務領中繼憑證:body `{ key }`(金鑰 64 位小寫 hex)。回 `{ ticket, expiresAt, relayUrl, updateRequired?, minRelayVersion? }`;沒綁定回 409 `relay_not_bound`,角色 `host`;`relayUrl`、`updateRequired`、`minRelayVersion` 同上。不受裝置數上限影響 |
 | `POST /v1/members/me/push-pairings` | 存取權杖 | 註冊推播配對(不需要 Plus,#36)。body `{ keyHash, platform: "apns", deviceToken, environment: "production"\|"sandbox", deviceId?, deviceName?, model?, kinds?, name?, icon?, includePreview? }`;`kinds` 是要收的推播種類代號陣列,以 `GET /v1/push-kinds` 的清單為準(未知的代號 400 `invalid_request`;已知但已停用的代號略過、其餘照存,仍回 201,舊 app 的註冊不會因此整個失敗;PATCH 帶已停用的代號仍 400);舊版 app 新配對沒帶 `kinds` 時收 `blocked` 與 `daily_limit_reached`(維持只收「需要你」,上限通知本來就會收到)。`name`(#39,電腦名稱,規則同 `host_name`:控制字元換成空白、頭尾修掉、剩下空的當成沒帶,最長 64 字元)與 `icon: { symbol, color }`(主機圖示:`symbol` 是 SF Symbol 代號,字母、數字與 `.`,1～64 字元;`color` 是 `#RRGGBB` 或短名稱,字母開頭加字母數字,最長 32 字元,例如 `blue`;兩個都要)都選填,不帶不動原值;不存位址、IP 或任何連線資訊。同一個 `keyHash` 再送一次是更新(APNs token 輪替、改偏好;沒帶 `kinds`／`name`／`icon` 保留原本的)。裝置欄位見下方「通知裝置」。`includePreview`(#70)布林,沒帶保留原值(新配對預設 false),不是布林 400,見「通知預覽」。回 201 |
 | `GET /v1/push-kinds` | 存取權杖 | 通知種類清單(#39、ADR-0016)。回 `{ kinds: [{ code, name: { en, "zh-Hant" }, description: { en, "zh-Hant" }, defaultOn, alwaysOn, transports, minServiceVersion, minPluginVersion, order }] }`,依 `order`、不含停用的種類;`transports` 是適用的連線方式(`https`／`ssh`),`minServiceVersion`／`minPluginVersion` 是需要的主機服務／主機外掛最低版本(`null` = 不限)。第一版:`blocked`、`done`、`long_work_done`(長時間工作完成,#40,預設關,`order` 25,`minPluginVersion` `0.3.0`、`minServiceVersion` `0.16.0`)、`stuck`、`reminder`、`host_service`、`daily_limit_reached`(今日已達上限)、`device_approval`(新裝置核准,#84,預設開、`order` 65、https 與 ssh、不限版本;帳號層級的安全提醒,送不送**不看**配對的 `kinds`;清單每一項都有 `alwaysOn`(布林),`device_approval` 是 `true`,app 不要顯示成可切換的開關)、`usage_alert`(方案用量,#42,預設開,`order` 70)、`queue_paused`(佇列暫停,#41,預設開、只有 `https`、`minServiceVersion` `0.16.0`,`order` 75)、`host_offline`(主機離線,`order` 80)、`host_recovered`(主機已恢復,`order` 90;這兩種預設關、只有 `https`、`minServiceVersion` 是 `0.16.0`,#43) |
 | `GET /v1/members/me/push-pairings?deviceId=` | 存取權杖 | 配對清單(#39)。回 `{ pairings: [{ keyHash, name, icon: { symbol, color }\|null, kinds, includePreview }] }`,`kinds` 是目前開著的種類;帶 `deviceId`(UUID,不合 400)只回那支裝置的,不帶回會員全部;只看得到自己的。不需要訂閱 |
@@ -123,8 +123,7 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 | 429 | `rate_limited` | 同一個 IP(`CF-Connecting-IP`)60 秒內超過 60 次(帶 `Retry-After` 秒數;App Store 通知不限流),或推播的這組配對密鑰一分鐘內超過 10 則 |
 | 400 | `invalid_request` | 發中繼憑證的 body 缺欄位或格式不對(`key`、`keyHash` 要 64 位小寫 hex,`deviceId` 要合法) |
 | 401 | `relay_pairing_invalid` | 主機服務領憑證時,中繼配對金鑰不認得或已撤銷(app 端是 404,同一個代碼) |
-| 404 | `relay_room_unknown` | 回報的房間 id 沒有對應的中繼配對 |
-| 409 | `relay_not_bound` | 回報權杖前要先綁定 Cloudflare 帳號(#98) |
+| 409 | `relay_not_bound` | 會員沒綁定 Cloudflare 帳號(#98、ADR-0021):回報權杖、app 領憑證(`relay-tickets`)、主機服務領憑證(`host-ticket`)都會被拒。回應 `{ "error": { "code": "relay_not_bound", "message": "..." } }`,HTTP 409;主機服務與 app 要提示會員先在 App 綁定 Cloudflare 帳號 |
 | 404 | `device_not_found` | 發 app 憑證、註冊 Live Activity 權杖或送出即時動態清單時 `deviceId` 不是自己的、已撤銷或不存在 |
 | 400 | `live_activity_list_too_long` | 即時動態清單超過 3 筆(#92,什麼都不存) |
 | 404 | `pairing_not_found` | (同上列,另)送出即時動態清單時 `pairing` 不是這位會員的配對 |
@@ -303,12 +302,12 @@ npx wrangler secret put RELAY_TICKET_PRIVATE_KEY --env stage < relay-ticket.pem 
 
 換金鑰:先把舊公鑰(`openssl pkey -in 舊.pem -pubout`)加進 `RELAY_TICKET_PREVIOUS_PUBLIC_KEYS`,再 `wrangler secret put RELAY_TICKET_PRIVATE_KEY` 換新私鑰;舊憑證(2 分鐘)都過期、中繼的快取(5 分鐘)更新後,再把舊公鑰從清單移除。
 
-設完把 `relay-ticket.pem` 備份到安全的地方後刪除本機檔案。更換金鑰後,舊憑證最多 2 分鐘內失效,中繼服務要同時換公鑰。
+設完把 `relay-ticket.pem` 備份到安全的地方後刪除本機檔案。換金鑰後舊憑證最多 2 分鐘內失效;中繼服務不必重新部署,它依 `kid` 從 `/v1/relay/jwks` 抓公鑰(快取 5 分鐘)。
 
 
 ### 中繼綁定(#98、#101、ADR-0021)
 
-中繼服務跑在會員自己的 Cloudflare 帳號,會員在 App 綁定帳號、由 App 部署;後台不再逐會員開通,也沒有每日額度與用量回報。會員只要綁定就發憑證(`PUT /v1/members/me/relay-binding`,見上表);沒綁定仍可註冊配對與領憑證,回應省略 `relayUrl`,主機呈現「還沒開通」。既有已開通的會員不搬遷,視為未綁定。
+中繼服務跑在會員自己的 Cloudflare 帳號,會員在 App 綁定帳號、由 App 部署;後台不再逐會員開通,也沒有每日額度與用量回報。會員只要綁定就發憑證(`PUT /v1/members/me/relay-binding`,見上表);沒綁定不發憑證:app 的 `relay-tickets` 與主機的 `host-ticket` 回 409 `relay_not_bound`(註冊配對照舊允許,主機可先設好金鑰)。既有已開通的會員不搬遷,視為未綁定。
 
 營運者不需要為會員做任何設定。查某位會員綁了哪個帳號(用會員 `id`,**不要在 SQL、文件或記錄裡寫會員 email**):
 

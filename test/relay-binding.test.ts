@@ -256,17 +256,18 @@ describe("發中繼憑證的中繼網址", () => {
     expect(host.body.relayUrl).toBe(RELAY_URL_A);
   });
 
-  it("沒綁定:仍發憑證但不回 relayUrl(主機呈現「還沒開通」),也不看舊的 RELAY_URL 設定", async () => {
+  it("沒綁定:app 與主機服務都拒發憑證,回 409 relay_not_bound;註冊配對照舊允許", async () => {
     const me = await member();
 
     const { app, host } = await pairingTickets(me);
 
-    expect(app.status).toBe(200);
-    expect(Object.keys(app.body).sort()).toEqual(["expiresAt", "ticket"]);
-    expect(Object.keys(host.body).sort()).toEqual(["expiresAt", "ticket"]);
+    expect(app.status).toBe(409);
+    expect(app.body.error.code).toBe("relay_not_bound");
+    expect(host.status).toBe(409);
+    expect(host.body.error.code).toBe("relay_not_bound");
   });
 
-  it("解綁後不再回 relayUrl;換帳號後回新的中繼網址", async () => {
+  it("解綁後拒發憑證;換帳號後回新的中繼網址", async () => {
     const me = await member();
     await bind(me);
     const { app } = await pairingTickets(me);
@@ -274,7 +275,8 @@ describe("發中繼憑證的中繼網址", () => {
 
     await api("DELETE", "/v1/members/me/relay-binding", { accessToken: me.accessToken });
     const unbound = await pairingTickets(me);
-    expect("relayUrl" in unbound.app.body).toBe(false);
+    expect(unbound.app.status).toBe(409);
+    expect(unbound.host.status).toBe(409);
 
     await bind(me, { accountId: ACCOUNT_B, relayUrl: "wss://purrdr-relay.member-b.workers.dev" });
     const rebound = await pairingTickets(me);

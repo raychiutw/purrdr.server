@@ -12,7 +12,10 @@ const CONNECTION_ID_BYTES = 16;
 const CLOSE_REPLACED = 4000;
 const CLOSE_UNSUPPORTED = 1003;
 
-type Attachment = { role: "host" | "app"; dev: string | null; id: string | null; gone: boolean };
+/// 連線的角色:主機服務或 app。
+export type RelayRole = "host" | "app";
+
+type Attachment = { role: RelayRole; dev: string | null; id: string | null; gone: boolean };
 
 function toHex(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -32,7 +35,7 @@ export class Room extends DurableObject<Env> {
     return ws.deserializeAttachment() as Attachment;
   }
 
-  private live(role: "host" | "app"): { ws: WebSocket; att: Attachment }[] {
+  private live(role: RelayRole): { ws: WebSocket; att: Attachment }[] {
     return this.ctx
       .getWebSockets(role)
       .map((ws) => ({ ws, att: this.attachment(ws) }))
@@ -70,7 +73,7 @@ export class Room extends DurableObject<Env> {
   }
 
   private async admit(request: Request): Promise<Response> {
-    const role = request.headers.get("x-relay-role") as "host" | "app";
+    const role = request.headers.get("x-relay-role") as RelayRole;
     const dev = request.headers.get("x-relay-dev");
 
     const apps = this.live("app");

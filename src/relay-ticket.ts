@@ -1,11 +1,9 @@
 import { calculateJwkThumbprint, exportJWK, importPKCS8, importSPKI, SignJWT, type JWK } from "jose";
 import { MAX_HOST_NAME_LENGTH, readLabel } from "./host-label";
-import { ApiError, readJson, requireString } from "./http";
+import { ApiError, invalid, readJson, requireString } from "./http";
 import { pairingKeyHash } from "./pairing";
-import { newRelayAnonId } from "./relay";
-import { memberRelayTarget } from "./relay-binding";
-import { minimumRelayVersion } from "./relay-version";
-import { parseDeviceId } from "./tokens";
+import { newRelayAnonId } from "./relay-anon-id";
+import { assertOwnDevice, requireDeviceId, requireRelayTarget } from "./relay-binding";
 
 /// 中繼配對與發憑證(#75、ADR-0019)。
 /// 後台發 2 分鐘的 ES256 簽名憑證;中繼服務只用公鑰驗簽名,不連 D1。
@@ -16,13 +14,14 @@ const ISSUER = "purrdr-backend";
 const AUDIENCE = "purrdr-relay";
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-/// `relayUrl` 是會員綁定的中繼網址(#98),沒綁定時省略(主機呈現「還沒開通」),所以是選用欄位。
-/// 中繼版本低於最低版本(#100)時照發,另帶 `updateRequired: true` 與 `minRelayVersion`;不需要更新就省略這兩個欄位。
-export type RelayTicket = { ticket: string; expiresAt: string; relayUrl?: string; updateRequired?: true; minRelayVersion?: string };
+/// 憑證的角色:主機服務或 app。
+export type RelayRole = "host" | "app";
 
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}
+/// `relayUrl` 是會員綁定的中繼網址(#98);沒綁定不發憑證(409 `relay_not_bound`)。
+/// 中繼版本低於最低版本(#100)時照發,另帶 `updateRequired: true` 與 `minRelayVersion`;不需要更新就省略這兩個欄位。
+export type RelayTicket = { ticket: string; expiresAt: string; relayUrl: string; updateRequired?: true; minRelayVersion?: string };
+
+type SignedTicket = { ticket: string; expiresAt: string };
 
 function pairingInvalid(status: number): ApiError {
   return new ApiError(status, "relay_pairing_invalid", "This relay pairing isn't valid. Set up Relay Mode again.");
@@ -82,9 +81,10 @@ export async function issueHostTicket(env: Env, request: Request): Promise<Relay
   if (row === null || row.revoked_at !== null) {
     throw pairingInvalid(401);
   }
-  const now = Date.now();
+  const target = await requireRelayTarget(env, row.member_id);
   const anonId = await anonIdOf(env, row.member_id);
-  return signTicket(env, row.member_id, { role: "host", room: row.room_id }, anonId, now);
+  const signed = await signTicket(env, { role: "host", room: row.room_id }, anonId, Date.now());
+  return { ...signed, ...target };
 }
 
 /// app 領憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己的、沒撤銷的裝置)。
@@ -94,27 +94,19 @@ export async function issueAppTicket(env: Env, memberId: string, request: Reques
   if (!HEX_64.test(keyHash)) {
     throw invalid("keyHash must be 64 lowercase hex characters.");
   }
-  const deviceId = parseDeviceId(body.deviceId);
-  if (deviceId === undefined) {
-    throw invalid("Missing field: deviceId.");
-  }
+  const deviceId = requireDeviceId(body.deviceId);
   const row = await env.DB.prepare("SELECT member_id, room_id, revoked_at FROM relay_pairings WHERE key_hash = ? AND member_id = ?")
     .bind(keyHash, memberId)
     .first<PairingRow>();
   if (row === null || row.revoked_at !== null) {
     throw pairingInvalid(404);
   }
-  const device = await env.DB.prepare("SELECT 1 AS found FROM devices WHERE id = ? AND member_id = ? AND revoked_at IS NULL")
-    .bind(deviceId, memberId)
-    .first();
-  if (device === null) {
-    throw new ApiError(404, "device_not_found", "This device isn't registered to your account.");
-  }
-  const now = Date.now();
+  await assertOwnDevice(env, memberId, deviceId);
+  const target = await requireRelayTarget(env, memberId);
   const anonId = await anonIdOf(env, memberId);
-
   const code = await deviceCode(env, deviceId, row.room_id);
-  return signTicket(env, memberId, { role: "app", room: row.room_id, dev: code }, anonId, now);
+  const signed = await signTicket(env, { role: "app", room: row.room_id, dev: code }, anonId, Date.now());
+  return { ...signed, ...target };
 }
 
 /// 會員的匿名 id(舊資料沒有就補一個)。
@@ -129,19 +121,18 @@ async function anonIdOf(env: Env, memberId: string): Promise<string> {
   return filled!.relay_anon_id;
 }
 
-async function signTicket(
-  env: Env,
-  memberId: string,
-  claims: { role: "host" | "app"; room: string; dev?: string },
-  anonId: string,
-  now: number,
-): Promise<RelayTicket> {
+/// 簽章用私鑰(來自 secret `RELAY_TICKET_PRIVATE_KEY`);沒設回 503。
+async function signingKey(env: Env): Promise<CryptoKey> {
   if (!env.RELAY_TICKET_PRIVATE_KEY) {
     throw new ApiError(503, "relay_unavailable", "Relay Mode isn't available right now.");
   }
+  return importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256", { extractable: true });
+}
+
+async function signTicket(env: Env, claims: { role: RelayRole; room: string; dev?: string }, anonId: string, now: number): Promise<SignedTicket> {
+  const privateKey = await signingKey(env);
   const issuedAt = Math.floor(now / 1000);
   const expiresAt = issuedAt + RELAY_TICKET_LIFETIME_SECONDS;
-  const privateKey = await importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256", { extractable: true });
   const ticket = await new SignJWT({ ...claims })
     .setProtectedHeader({ alg: "ES256", kid: await keyId(await publicJwkOf(privateKey)) })
     .setIssuer(ISSUER)
@@ -150,14 +141,7 @@ async function signTicket(
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
     .sign(privateKey);
-  const target = await memberRelayTarget(env, memberId);
-  const minRelayVersion = minimumRelayVersion(env);
-  return {
-    ticket,
-    expiresAt: new Date(expiresAt * 1000).toISOString(),
-    ...(target === null ? {} : { relayUrl: target.relayUrl }),
-    ...(target?.updateRequired && minRelayVersion !== null ? { updateRequired: true as const, minRelayVersion } : {}),
-  };
+  return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString() };
 }
 
 /// `kid` 是公鑰的 RFC 7638 指紋,不必另外設定,簽章與清單永遠一致。
@@ -165,21 +149,17 @@ async function keyId(publicJwk: JWK): Promise<string> {
   return calculateJwkThumbprint(publicJwk, "sha256");
 }
 
-async function publicJwkOf(privateKey: CryptoKey): Promise<JWK> {
-  const { kty, crv, x, y } = await exportJWK(privateKey);
+async function publicJwkOf(key: CryptoKey): Promise<JWK> {
+  const { kty, crv, x, y } = await exportJWK(key);
   return { kty, crv, x, y };
 }
 
 /// 公開的公鑰清單(JWKS):目前簽章金鑰加上 `RELAY_TICKET_PREVIOUS_PUBLIC_KEYS`(SPKI PEM 的 JSON 陣列)裡換金鑰前的舊公鑰,
 /// 換金鑰期間新舊憑證都能驗。沒設簽章金鑰時回 503。
 export async function relayJwks(env: Env): Promise<{ keys: JWK[] }> {
-  if (!env.RELAY_TICKET_PRIVATE_KEY) {
-    throw new ApiError(503, "relay_unavailable", "Relay Mode isn't available right now.");
-  }
-  const publicJwks = [await publicJwkOf(await importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256", { extractable: true }))];
+  const publicJwks = [await publicJwkOf(await signingKey(env))];
   for (const pem of previousPublicKeys(env)) {
-    const { kty, crv, x, y } = await exportJWK(await importSPKI(pem, "ES256", { extractable: true }));
-    publicJwks.push({ kty, crv, x, y });
+    publicJwks.push(await publicJwkOf(await importSPKI(pem, "ES256", { extractable: true })));
   }
   const keys: JWK[] = [];
   for (const publicJwk of publicJwks) {

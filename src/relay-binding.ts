@@ -1,4 +1,4 @@
-import { ApiError, readJson, requireString } from "./http";
+import { ApiError, invalid, readJson, requireString } from "./http";
 import { normalizeRelayUrl } from "./relay-url";
 import { minimumRelayVersion, relayUpdateRequired } from "./relay-version";
 import { parseDeviceId } from "./tokens";
@@ -27,19 +27,26 @@ export type RelayBinding = {
 
 type BindingRow = { cf_account_id: string; relay_url: string; relay_version: string; updated_device_id: string; updated_at: number };
 
-function invalid(message: string): ApiError {
-  return new ApiError(400, "invalid_request", message);
-}
-
-async function requireOwnDevice(env: Env, memberId: string, value: unknown): Promise<string> {
+/// 取出請求裡的 `deviceId`(格式不對或缺少回 400)。
+export function requireDeviceId(value: unknown): string {
   const deviceId = parseDeviceId(value);
   if (deviceId === undefined) {
     throw invalid("Missing field: deviceId.");
   }
+  return deviceId;
+}
+
+/// 裝置要是會員自己、沒撤銷的,否則 404 `device_not_found`。
+export async function assertOwnDevice(env: Env, memberId: string, deviceId: string): Promise<void> {
   const device = await env.DB.prepare("SELECT 1 AS found FROM devices WHERE id = ? AND member_id = ? AND revoked_at IS NULL").bind(deviceId, memberId).first();
   if (device === null) {
     throw new ApiError(404, "device_not_found", "This device isn't registered to your account.");
   }
+}
+
+async function requireOwnDevice(env: Env, memberId: string, value: unknown): Promise<string> {
+  const deviceId = requireDeviceId(value);
+  await assertOwnDevice(env, memberId, deviceId);
   return deviceId;
 }
 
@@ -54,6 +61,7 @@ export async function relayBindingView(env: Env, memberId: string): Promise<Rela
   const others = await env.DB.prepare("SELECT 1 AS found FROM relay_bindings WHERE cf_account_id = ? AND member_id != ? LIMIT 1")
     .bind(row.cf_account_id, memberId)
     .first();
+  const minRelayVersion = minimumRelayVersion(env);
   const { results: tokens } = await env.DB.prepare("SELECT token_id, expires_at, device_id, reported_at FROM relay_tokens WHERE member_id = ? ORDER BY reported_at, token_id")
     .bind(memberId)
     .all<{ token_id: string; expires_at: number | null; device_id: string; reported_at: number }>();
@@ -64,8 +72,8 @@ export async function relayBindingView(env: Env, memberId: string): Promise<Rela
     updatedDeviceId: row.updated_device_id,
     updatedAt: new Date(row.updated_at).toISOString(),
     sharedWithOtherMembers: others !== null,
-    updateRequired: relayUpdateRequired(env, row.relay_version),
-    minRelayVersion: minimumRelayVersion(env),
+    updateRequired: relayUpdateRequired(minRelayVersion, row.relay_version),
+    minRelayVersion,
     tokens: tokens.map((token) => ({
       tokenId: token.token_id,
       expiresAt: token.expires_at === null ? null : new Date(token.expires_at).toISOString(),
@@ -142,10 +150,18 @@ export async function reportRelayToken(env: Env, memberId: string, request: Requ
   return (await relayBindingView(env, memberId))!;
 }
 
-/// 發憑證用:會員綁定的中繼網址與是否需要更新,沒綁定是 null。
-export async function memberRelayTarget(env: Env, memberId: string): Promise<{ relayUrl: string; updateRequired: boolean } | null> {
+/// 發憑證用:會員綁定的中繼網址;版本低於最低版本時另帶 `updateRequired` 與 `minRelayVersion`(#100)。沒綁定回 409 `relay_not_bound`,不發憑證。
+export async function requireRelayTarget(
+  env: Env,
+  memberId: string,
+): Promise<{ relayUrl: string; updateRequired?: true; minRelayVersion?: string }> {
   const row = await env.DB.prepare("SELECT relay_url, relay_version FROM relay_bindings WHERE member_id = ?")
     .bind(memberId)
     .first<{ relay_url: string; relay_version: string }>();
-  return row === null ? null : { relayUrl: row.relay_url, updateRequired: relayUpdateRequired(env, row.relay_version) };
+  if (row === null) {
+    throw new ApiError(409, "relay_not_bound", "Bind a Cloudflare account before getting a relay ticket.");
+  }
+  const minRelayVersion = minimumRelayVersion(env);
+  const outdated = minRelayVersion !== null && relayUpdateRequired(minRelayVersion, row.relay_version);
+  return { relayUrl: row.relay_url, ...(outdated ? { updateRequired: true as const, minRelayVersion } : {}) };
 }

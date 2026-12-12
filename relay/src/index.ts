@@ -1,6 +1,6 @@
 import { decodeProtectedHeader, jwtVerify } from "jose";
 import { keyForTicket } from "./jwks";
-import { Room } from "./room";
+import { Room, type RelayRole } from "./room";
 import { errorResponse, RelayError } from "./errors";
 import relayVersion from "../version.json";
 
@@ -14,7 +14,7 @@ const AUDIENCE = "purrdr-relay";
 const HEX_32 = /^[0-9a-f]{32}$/;
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-export type VerifiedTicket = { role: "host" | "app"; room: string; sub: string; dev: string | null };
+export type VerifiedTicket = { role: RelayRole; room: string; sub: string; dev: string | null };
 
 function invalidTicket(): RelayError {
   return new RelayError(401, "invalid_relay_ticket", "The relay ticket is missing, invalid or expired.");

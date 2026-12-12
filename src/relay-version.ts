@@ -43,9 +43,8 @@ export function minimumRelayVersion(env: Env): string | null {
   return configured !== undefined && parseVersion(configured) !== null ? configured : null;
 }
 
-/// 會員的中繼版本低於最低版本時為 true;沒有最低版本時為 false,會員版本不是合法版本視為需要更新。
-export function relayUpdateRequired(env: Env, relayVersion: string): boolean {
-  const minimum = minimumRelayVersion(env);
+/// 會員的中繼版本低於最低版本(`minimumRelayVersion` 的結果)時為 true;沒有最低版本時為 false,會員版本不是合法版本視為需要更新。
+export function relayUpdateRequired(minimum: string | null, relayVersion: string): boolean {
   if (minimum === null) {
     return false;
   }
