@@ -13,6 +13,8 @@ export const GZIP_LIMIT_BYTES = 3 * 1024 * 1024;
 const root = fileURLToPath(new URL("..", import.meta.url));
 const relayConfigPath = join(root, "relay", "wrangler.jsonc");
 const MAIN_MODULE = "index.js";
+/// 部署時由部署端以 plain_text binding 帶入的設定名稱(ADR-0021):中繼只需要後台網址來抓憑證公鑰。
+const REQUIRED_VARS = ["BACKEND_URL"];
 
 // wrangler.jsonc 只有整行註解,濾掉再 parse。
 function readRelayConfig() {
@@ -41,13 +43,16 @@ export function buildRelayArtifact({ outDir = join(root, "relay-artifact"), gzip
     }
 
     const bindings = config.durable_objects.bindings.map((binding) => ({ type: "durable_object_namespace", name: binding.name, class_name: binding.class_name }));
+    // plain_text binding 的 text 由部署端填,產物不帶值。
+    const varBindings = REQUIRED_VARS.map((name) => ({ type: "plain_text", name }));
     const migration = config.migrations[0];
-    const updateMetadata = { main_module: MAIN_MODULE, compatibility_date: config.compatibility_date, bindings };
+    const updateMetadata = { main_module: MAIN_MODULE, compatibility_date: config.compatibility_date, bindings: [...bindings, ...varBindings] };
     const manifest = {
       version,
       mainModule: MAIN_MODULE,
       bytes: statSync(bundled).size,
       gzipBytes,
+      requiredVars: REQUIRED_VARS,
       initialMetadata: { ...updateMetadata, migrations: { new_tag: migration.tag, new_sqlite_classes: migration.new_sqlite_classes } },
       updateMetadata,
     };

@@ -47,7 +47,6 @@ npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configurat
 | `DELETE /v1/members/me/relay-binding` | 存取權杖 | 解綁(冪等,回 204),權杖清單一併清掉 |
 | `POST /v1/members/me/relay-binding/tokens` | 存取權杖 | 回報權杖(#98):body `{ tokenId, expiresAt(ISO 8601 或 null), deviceId }`;同一 `tokenId` 只記一筆(重報更新到期日與裝置)。沒綁定回 409 `relay_not_bound`;回 `{ binding }` |
 | `POST /v1/members/me/relay-tickets` | 存取權杖 | app 領中繼憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己、沒撤銷的裝置)。回 `{ ticket, expiresAt, relayUrl? }`;憑證 2 分鐘到期,只放匿名 id、房間 id、角色 `app`、裝置代號與時間。`relayUrl`(#98)是這位會員綁定的中繼網址 `wss://<網域>`(不帶路徑,連線路徑就是 `/`);沒綁定或已解綁就省略這個欄位(不是 `null`),主機當成「還沒開通」。會員的中繼版本低於最低中繼版本時憑證照發,另帶 `updateRequired: true` 與 `minRelayVersion`(#100);不需要更新就**省略**這兩個欄位(不是 `false`)。不再檢查營運者開通與每日額度。錯誤碼見下表 |
-| `POST /v1/relay/usage-report` | 中繼服務共享密鑰 | 中繼服務回報用量(#76):`Authorization: Bearer <RELAY_REPORT_SECRET>`,body `{ reportId, room, sub, messages, devices }`:`reportId` 這份回報的唯一 id(1–128 字元,重送同一個 id 不重複累加)、`room` 房間 id 與 `sub` 匿名 id(32 位小寫 hex,要對得上同一個中繼配對)、`messages` 這段時間的入站訊息數增量(0–1,000,000,000 的整數,累加到今天 UTC 的用量)、`devices` 目前連線中的 app 裝置代號(最多 16 個 64 位小寫 hex,整組取代,空陣列 = 沒有)。回 `{ accepted: true, duplicate, remaining }`:`remaining` 是這位會員今天(UTC)剩下的額度(上限減已用,最低 0;重送的回報也回目前值),中繼服務用它在連線中途判斷額度用完。不受 IP 限流;日誌不記房間 id、匿名 id 與裝置代號 |
 | `POST /v1/relay/host-ticket` | 中繼配對金鑰 | 主機服務領中繼憑證:body `{ key }`(金鑰 64 位小寫 hex)。回 `{ ticket, expiresAt, relayUrl?, updateRequired?, minRelayVersion? }`,角色 `host`;`relayUrl`、`updateRequired`、`minRelayVersion` 同上。不受裝置數上限影響 |
 | `POST /v1/members/me/push-pairings` | 存取權杖 | 註冊推播配對(不需要 Plus,#36)。body `{ keyHash, platform: "apns", deviceToken, environment: "production"\|"sandbox", deviceId?, deviceName?, model?, kinds?, name?, icon?, includePreview? }`;`kinds` 是要收的推播種類代號陣列,以 `GET /v1/push-kinds` 的清單為準(未知的代號 400 `invalid_request`;已知但已停用的代號略過、其餘照存,仍回 201,舊 app 的註冊不會因此整個失敗;PATCH 帶已停用的代號仍 400);舊版 app 新配對沒帶 `kinds` 時收 `blocked` 與 `daily_limit_reached`(維持只收「需要你」,上限通知本來就會收到)。`name`(#39,電腦名稱,規則同 `host_name`:控制字元換成空白、頭尾修掉、剩下空的當成沒帶,最長 64 字元)與 `icon: { symbol, color }`(主機圖示:`symbol` 是 SF Symbol 代號,字母、數字與 `.`,1～64 字元;`color` 是 `#RRGGBB` 或短名稱,字母開頭加字母數字,最長 32 字元,例如 `blue`;兩個都要)都選填,不帶不動原值;不存位址、IP 或任何連線資訊。同一個 `keyHash` 再送一次是更新(APNs token 輪替、改偏好;沒帶 `kinds`／`name`／`icon` 保留原本的)。裝置欄位見下方「通知裝置」。`includePreview`(#70)布林,沒帶保留原值(新配對預設 false),不是布林 400,見「通知預覽」。回 201 |
 | `GET /v1/push-kinds` | 存取權杖 | 通知種類清單(#39、ADR-0016)。回 `{ kinds: [{ code, name: { en, "zh-Hant" }, description: { en, "zh-Hant" }, defaultOn, alwaysOn, transports, minServiceVersion, minPluginVersion, order }] }`,依 `order`、不含停用的種類;`transports` 是適用的連線方式(`https`／`ssh`),`minServiceVersion`／`minPluginVersion` 是需要的主機服務／主機外掛最低版本(`null` = 不限)。第一版:`blocked`、`done`、`long_work_done`(長時間工作完成,#40,預設關,`order` 25,`minPluginVersion` `0.3.0`、`minServiceVersion` `0.16.0`)、`stuck`、`reminder`、`host_service`、`daily_limit_reached`(今日已達上限)、`device_approval`(新裝置核准,#84,預設開、`order` 65、https 與 ssh、不限版本;帳號層級的安全提醒,送不送**不看**配對的 `kinds`;清單每一項都有 `alwaysOn`(布林),`device_approval` 是 `true`,app 不要顯示成可切換的開關)、`usage_alert`(方案用量,#42,預設開,`order` 70)、`queue_paused`(佇列暫停,#41,預設開、只有 `https`、`minServiceVersion` `0.16.0`,`order` 75)、`host_offline`(主機離線,`order` 80)、`host_recovered`(主機已恢復,`order` 90;這兩種預設關、只有 `https`、`minServiceVersion` 是 `0.16.0`,#43) |
@@ -124,7 +123,6 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 | 429 | `rate_limited` | 同一個 IP(`CF-Connecting-IP`)60 秒內超過 60 次(帶 `Retry-After` 秒數;App Store 通知不限流),或推播的這組配對密鑰一分鐘內超過 10 則 |
 | 400 | `invalid_request` | 發中繼憑證的 body 缺欄位或格式不對(`key`、`keyHash` 要 64 位小寫 hex,`deviceId` 要合法) |
 | 401 | `relay_pairing_invalid` | 主機服務領憑證時,中繼配對金鑰不認得或已撤銷(app 端是 404,同一個代碼) |
-| 401 | `invalid_relay_secret` | 中繼服務回報用量時共享密鑰沒帶或不對(會員存取權杖不能當回報密鑰) |
 | 404 | `relay_room_unknown` | 回報的房間 id 沒有對應的中繼配對 |
 | 409 | `relay_not_bound` | 回報權杖前要先綁定 Cloudflare 帳號(#98) |
 | 404 | `device_not_found` | 發 app 憑證、註冊 Live Activity 權杖或送出即時動態清單時 `deviceId` 不是自己的、已撤銷或不存在 |
@@ -308,17 +306,6 @@ npx wrangler secret put RELAY_TICKET_PRIVATE_KEY --env stage < relay-ticket.pem 
 
 設完把 `relay-ticket.pem` 備份到安全的地方後刪除本機檔案。更換金鑰後,舊憑證最多 2 分鐘內失效,中繼服務要同時換公鑰。
 
-### 中繼用量回報密鑰(#76)
-
-中繼服務回報用量時以共享密鑰(`Authorization: Bearer`)證明身分。密鑰是選用 secret `RELAY_REPORT_SECRET`(沒設時回報入口回 503 `relay_unavailable`,不影響其他功能,所以不列進 `secrets.required`)。後台與中繼服務各設同一把。由使用者執行,密鑰不進 repo、文件或記錄:
-
-```bash
-openssl rand -base64 32 | tr -d '\n' > relay-report-secret.txt    # 至少 32 bytes 的隨機值
-npx wrangler secret put RELAY_REPORT_SECRET < relay-report-secret.txt          # production
-npx wrangler secret put RELAY_REPORT_SECRET --env stage < relay-report-secret.txt   # stage(可用另一把)
-```
-
-同一把密鑰也要設進中繼服務(#77)。設完把檔案刪除。更換時兩邊要同時換,中間中繼服務的回報會被拒(401),它之後的回報會補上,但那段時間的用量不會補算,所以請在尖峰以外的時間換。
 
 ### 中繼開通(#66、ADR-0019)
 
@@ -349,7 +336,7 @@ UPDATE members SET daily_relay_limit = 20000 WHERE id = '<會員 id>';
 | `devices` | 一支實體裝置一列(`id` = app 的 Keychain `device_id`):`member_id`(可空)、`platform`(ios\|android)、`name`、`model`、`push_token`、`push_environment`、`revoked_at` |
 | `sessions` | 工作階段:每個裝置最多一個未撤銷的(部分唯一索引);`refresh_token_hash`、`previous_refresh_token_hash`、`rotated_at`、`grace_until`(輪替寬限,purrdr.server#23)、`revoked_at` |
 | `relay_pairings` | 中繼配對(#75,0021):`key_hash`(唯一,金鑰 32 bytes 的 SHA-256)、`room_id`(唯一,後台隨機產生的 32 位 hex,只放在憑證裡)、`member_id`(`ON DELETE CASCADE`)、`host_name`、`revoked_at`(撤銷標記,撤銷後金鑰不能復活)。與推播配對金鑰分開 |
-| `relay_reports` | 用量回報的去重(#76,0022):`id`(回報 id,主鍵)、`received_at`;只存 id 與時間,超過 48 小時的在新回報進來時清掉 |
+| `relay_reports` | (已不再使用:用量回報端點在 #99 移除,表留給 #101 清掉)原本是用量回報的去重(0022) |
 | `relay_daily_usage` | 每位會員每個 UTC 日的中繼入站訊息數 `used`(主鍵 `(member_id, day)`);中繼服務回報後寫入(#76),發憑證讀它判斷額度 |
 | `relay_room_devices` | 每個房間目前連線中的 app 裝置代號(`(room_id, device_code)`,`reported_at`);中繼服務回報時整組取代(#76);`reported_at` 超過 3 分鐘視為沒有 |
 | `push_pairings` | 推播配對:`key_hash`(唯一)、`device_id`(→ `devices`;推播權杖在裝置上)、`kinds`(JSON 字串陣列,值是 `push_kinds.code`)、`muted`(靜音清單,JSON,預設 `[]`)、速率限制計數、`host_name`／`host_icon`／`host_icon_color`(#39,電腦名稱與主機圖示,皆可空)、`limit_notified_day`(#39,最後一次收到「今日已達上限」通知的 UTC 日)。0011 替既有配對的 `kinds` 補上 `daily_limit_reached`;`include_preview`(#70,0／1,預設 0:這組配對的「完成」「需要你」是否帶最後回覆的開頭;只有旗標,**預覽文字本身不存**) |
@@ -427,16 +414,15 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 
 `relay/` 是獨立的 Worker(`purrdr-relay`,stage 是 `purrdr-relay-stage`),有自己的 `wrangler.jsonc`、型別與測試;不連 D1、不存會員資料。測試與型別檢查已併進 `npm test`、`npm run typecheck`(也可單獨跑 `npm run test:relay`、`npm run typecheck:relay`;改了 `relay/wrangler.jsonc` 後 `npm run types:relay`)。
 
-- **連線**:`GET /`,`Upgrade: websocket`,`Authorization: Bearer <憑證>`(後台 #75 發的 2 分鐘憑證)。驗簽名(依憑證標頭的 `kid`,從後台 `GET /v1/relay/jwks` 的公鑰清單選公鑰;清單快取 5 分鐘,遇到沒看過的 `kid` 且距上次抓取超過 30 秒才提前重抓,後台連不上時沿用最多 1 小時的舊快取,否則 503;`kid` 不認得或簽章不符一律 401)、到期、發行者與對象、欄位格式;只在升級時檢查,撤銷不踢已連線的人。錯誤:非升級請求 426、憑證不對 401 `invalid_relay_ticket`、沒設好 503 `relay_unavailable`、app 裝置數已滿 409 `relay_device_limit`、額度用完 429 `relay_quota_exhausted`(帶 `Retry-After`,到下一個 UTC 0:00)。
+- **連線**:`GET /`,`Upgrade: websocket`,`Authorization: Bearer <憑證>`(後台 #75 發的 2 分鐘憑證)。驗簽名(依憑證標頭的 `kid`,從後台 `GET /v1/relay/jwks` 的公鑰清單選公鑰;清單快取 5 分鐘,遇到沒看過的 `kid` 且距上次抓取超過 30 秒才提前重抓,後台連不上時沿用最多 1 小時的舊快取,否則 503;`kid` 不認得或簽章不符一律 401)、到期、發行者與對象、欄位格式;只在升級時檢查,撤銷不踢已連線的人。錯誤:非升級請求 426、憑證不對 401 `invalid_relay_ticket`、沒設好 503 `relay_unavailable`、app 裝置數已滿 409 `relay_device_limit`。
 - **房間**:每台主機一個 Durable Object(Hibernation、SQLite-backed,房間名稱是憑證裡的房間 id)。主機單連線,新的取代舊的(舊的以 `4000` 關閉);app 最多 3 個裝置,同一個裝置代號重連取代自己(舊的 `4000`)。
 - **資料格式**:資料一律是二進位訊息(文字訊息以 `1003` 關閉,協定 ping 例外)。app → 主機:中繼在前面接 16 位元組的連線 id;主機 → app:主機在前面接 16 位元組的連線 id,中繼拿掉前綴再轉給那一條。中繼不解讀內容,也不暫存;對方不在線就丟棄並回報。
 - **控制訊息**(文字 JSON):給 app `{"type":"peer","state":"up"|"down"}`(主機上線／離線,剛連上時先告知目前狀態);給主機 `{"type":"app","state":"up"|"down","id":"<連線 id,32 位 hex>"}`(剛連上時先收到目前所有 app);丟棄回報 `{"type":"dropped","reason":"host_offline"}`(給 app)與 `{"type":"dropped","reason":"app_offline","id":"…"}`(給主機)。主機被新連線取代時 app 不會收到 `down`。
 - **協定 ping**:文字訊息 `ping` 由執行環境自動回 `pong`,不喚醒 Durable Object、不計數。
-- **用量**:入站訊息(含因對方不在線被丟棄的)計數;計數記在每條連線的 attachment,休眠不會掉。有訊息或有 app 連線時每分鐘由 alarm 彙總,以 `POST /v1/relay/usage-report` 回報後台(帶回報 id;失敗用同一個 id 重送,後台以 id 去重;後台回 4xx 的回報丟棄)。app 連線有增減時約 5 秒內補報一次。後台回的 `remaining` 為 0 就以 `4429` 關閉該房間所有連線,房間拒絕新連線直到 UTC 0:00。額度判斷最多落後一個回報週期(約 1 分鐘),超出的量很小,不追溯扣除。
-- **成本**:有 app 連線的房間每分鐘一次 alarm(每天約 1,440 次請求,Free 方案每日 100,000 次的額度要留意同時在線的房間數);只有主機連線、沒有訊息的房間不排 alarm。
-- **日誌**:只有聚合事件(`connect`／`reject`／`close` 的角色與關閉碼、`report` 的訊息數、`report_failed`／`report_dropped`),不記憑證、房間 id、匿名 id、裝置代號、連線 id、IP 與內容。
+- **用量**:中繼服務不計用量、不排 alarm、不呼叫後台(#99、ADR-0021);額度由會員自己的 Cloudflare 帳號承擔。每台主機最多 3 支 app 裝置不變。
+- **日誌**:只有聚合事件(`connect`／`reject`／`close` 的角色與關閉碼),不記憑證、房間 id、匿名 id、裝置代號、連線 id、IP 與內容。
 - **中繼網址 `RELAY_URL`**(#87):後台 `wrangler.jsonc` 的 `vars`(production 與 `env.stage` 各一個;空字串 = 沒設)。目前值:production `wss://purrdr-relay.lean-lean.workers.dev`、stage `wss://purrdr-relay-stage.lean-lean.workers.dev`。格式 `wss://purrdr-relay.<子網域>.workers.dev`、stage 是 `wss://purrdr-relay-stage.<子網域>.workers.dev`(`<子網域>` 是 Cloudflare 帳號的 workers.dev 子網域,部署中繼服務時 `wrangler deploy` 會印出)。只收 `wss://` 加網域(可帶連接埠);帶路徑、query、fragment、帳密都視為不合規格,領憑證的回應就省略 `relayUrl`。網址是識別碼,可以進 repo;換網址只要改這個值並部署後台,app 不用發版。
-- **上線前要填的東西**(由使用者手動,不由 Agent 執行):`cd relay && npx wrangler secret put BACKEND_URL`(後台網址)、`npx wrangler secret put RELAY_REPORT_SECRET`(與後台同一把,見「中繼用量回報密鑰」),stage 加 `--env stage`;`npx wrangler deploy`(production 手動)。**stage 由 CI 自動部署**(`deploy-stage.yml` 在後台部署後接著部署 `purrdr-relay-stage`),但 stage 的兩個 secret 仍要先由使用者設好。中繼不再持有公鑰設定,更換後台簽章金鑰時不必動中繼(#96)。沒設 `BACKEND_URL` 或 `RELAY_REPORT_SECRET` 時不收連線(503),所以它們不列進 `secrets.required`。
+- **設定**:中繼只需要 `BACKEND_URL`(後台網址,用來抓憑證公鑰),沒設時不收連線(503)。部署到會員帳號時由 App 以 `plain_text` binding 帶入(見下方 manifest 的 `requiredVars`);手動部署(production／stage 的既有 Worker)用 `cd relay && npx wrangler secret put BACKEND_URL`(stage 加 `--env stage`)後 `npx wrangler deploy`。**stage 由 CI 自動部署**(`deploy-stage.yml` 在後台部署後接著部署 `purrdr-relay-stage`),但 stage 的 `BACKEND_URL` 仍要先由使用者設好。不再有 `RELAY_REPORT_SECRET`;中繼不持有公鑰設定,更換後台簽章金鑰時不必動中繼(#96)。
 
 ### 版本查詢與可上傳的建置產物(#97、ADR-0021)
 
@@ -444,7 +430,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 - **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗憑證方式)就升 `relay/version.json`;App 只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
 - **取得產物**:`npm run build:relay`(本機以 `wrangler deploy --dry-run` 打包,不連 Cloudflare),輸出到 `relay-artifact/`(不進 git):
   - `index.js`:單一 ES module(minify,不含 source map),匯出 `default`(fetch 入口)與 `Room`(Durable Object)。
-  - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`,以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding 與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
+  - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`、`requiredVars`(部署時必須由部署端提供的 `plain_text` 設定名稱,目前只有 `["BACKEND_URL"]`),以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding、`BACKEND_URL` 的 `{ type: "plain_text", name: "BACKEND_URL" }`(沒有 `text`,部署端填後台網址再上傳)與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
 - **大小檢查**:壓縮後超過免費方案上限 3 MB 時 `build:relay` 失敗;CI 會跑這一步,測試在 `scripts/tests/relay-artifact.node-test.mjs`。
 
 ## stage 環境

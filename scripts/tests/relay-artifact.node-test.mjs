@@ -26,11 +26,20 @@ test("產物是單一 ES module,有 default export 與 Room 類別 export,版本
 test("上傳 metadata 帶 DO binding;首次部署多帶 new_sqlite_classes migration,更新不帶", () => {
   const binding = { type: "durable_object_namespace", name: "ROOM", class_name: "Room" };
   assert.equal(manifest.initialMetadata.main_module, manifest.mainModule);
-  assert.deepEqual(manifest.initialMetadata.bindings, [binding]);
+  assert.deepEqual(manifest.initialMetadata.bindings.filter((item) => item.type === "durable_object_namespace"), [binding]);
   assert.deepEqual(manifest.initialMetadata.migrations, { new_tag: "v1", new_sqlite_classes: ["Room"] });
-  assert.deepEqual(manifest.updateMetadata.bindings, [binding]);
+  assert.deepEqual(manifest.updateMetadata.bindings.filter((item) => item.type === "durable_object_namespace"), [binding]);
   assert.equal(manifest.updateMetadata.migrations, undefined);
   assert.equal(manifest.updateMetadata.compatibility_date, manifest.initialMetadata.compatibility_date);
+});
+
+test("上傳 metadata 帶 BACKEND_URL 的 plain_text binding(沒有值,由部署端填 text),manifest 列出必填的 vars", () => {
+  const backendUrlBinding = { type: "plain_text", name: "BACKEND_URL" };
+  assert.deepEqual(manifest.requiredVars, ["BACKEND_URL"]);
+  assert.ok(manifest.initialMetadata.bindings.some((binding) => binding.name === "BACKEND_URL" && binding.type === "plain_text" && !("text" in binding)));
+  assert.deepEqual(manifest.updateMetadata.bindings.filter((binding) => binding.type === "plain_text"), [backendUrlBinding]);
+  assert.equal(manifest.initialMetadata.bindings.length, 2);
+  assert.doesNotMatch(moduleText, /RELAY_REPORT_SECRET/);
 });
 
 test("壓縮後大小在免費方案上限 3 MB 內,manifest 記錄實際大小", () => {
