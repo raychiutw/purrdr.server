@@ -410,27 +410,28 @@ token 已屬於另一個會員回 409 `subscription_in_use`(`details` 同 #25:�
 Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Store 的 `appAccountToken`),後台用它擋下被別人領走的購買。
 
 
-## 中繼服務(#77、ADR-0018、ADR-0019)
+## 中繼服務(#77、ADR-0018、purrdr.host#ADR-0032)
 
 `relay/` 是獨立的 Worker(名稱 `purrdr-relay`,**只部署在會員自己的 Cloudflare 帳號**,Purrdr 帳號不再部署;#101),有自己的 `wrangler.jsonc`、型別與測試;不連 D1、不存會員資料。測試與型別檢查已併進 `npm test`、`npm run typecheck`(也可單獨跑 `npm run test:relay`、`npm run typecheck:relay`;改了 `relay/wrangler.jsonc` 後 `npm run types:relay`)。
 
-- **連線**:`GET /`,`Upgrade: websocket`,`Authorization: Bearer <憑證>`(後台 #75 發的 2 分鐘憑證)。驗簽名(依憑證標頭的 `kid`,從後台 `GET /v1/relay/jwks` 的公鑰清單選公鑰;清單快取 5 分鐘,遇到沒看過的 `kid` 且距上次抓取超過 30 秒才提前重抓,後台連不上時沿用最多 1 小時的舊快取,否則 503;`kid` 不認得或簽章不符一律 401)、到期、發行者與對象、欄位格式;只在升級時檢查,撤銷不踢已連線的人。錯誤:非升級請求 426、憑證不對 401 `invalid_relay_ticket`、沒設好 503 `relay_unavailable`、app 裝置數已滿 409 `relay_device_limit`。
-- **房間**:每台主機一個 Durable Object(Hibernation、SQLite-backed,房間名稱是憑證裡的房間 id)。主機單連線,新的取代舊的(舊的以 `4000` 關閉);app 最多 3 個裝置,同一個裝置代號重連取代自己(舊的 `4000`)。
+- **連線**(金鑰放 header,不放 URL):主機 `GET /v1/host`,`Purrdr-Relay-Key: <主機中繼金鑰>`;app `GET /v1/app`,`Purrdr-Room: <房間 id>` 加 `Purrdr-Relay-Key: <app 金鑰或配對用 app 金鑰>`。金鑰與房間 id 都是 64 位小寫 hex;**房間 id = SHA-256(解碼後的主機中繼金鑰)**,不需要事先註冊。錯誤(升級前,`{ error: { code, message } }`):401 `relay_unauthorized`(header 缺、格式不對、app 金鑰不在清單、配對金鑰過期、房間沒有清單,一律同一個回應)、409 `relay_device_limit`、426 `upgrade_required`、404 `not_found`(其他路徑,`/version` 除外)。
+- **房間**:每台主機一個 Durable Object(Hibernation、SQLite-backed,房間名稱是房間 id)。主機單連線,新的取代舊的(舊的以 `4000` 關閉);app 最多 3 條,以 app 金鑰雜湊區分,同一把金鑰重連取代自己(舊的 `4000`,並對主機送 `app down`);配對用金鑰的連線也占名額。
+- **app 金鑰清單**:主機以文字訊息整份推送 `{"type":"app_keys","v":1,"keys":[{"hash","scope":"device"|"pairing"}]}`(最多 256 筆、32 KiB;重複、格式不對、`v` 不是 1 整份拒絕並保留舊清單),回覆 `{"type":"app_keys","state":"applied","count":n}` 或 `state":"rejected"`。房間只存雜湊,跨休眠與重新部署保留,主機離線時 app 仍可依清單進房間。新清單沒有的 `device` 金鑰,用它的連線立刻以 `4001 revoked` 關閉並對主機送 `app down`;`pairing` 金鑰被移除只擋新連線、不踢已連著的。配對金鑰的 5 分鐘期限以房間第一次收到該雜湊起算,重送不延長。其他 `type` 的主機文字訊息忽略。
 - **資料格式**:資料一律是二進位訊息(文字訊息以 `1003` 關閉,協定 ping 例外)。app → 主機:中繼在前面接 16 位元組的連線 id;主機 → app:主機在前面接 16 位元組的連線 id,中繼拿掉前綴再轉給那一條。中繼不解讀內容,也不暫存;對方不在線就丟棄並回報。
-- **控制訊息**(文字 JSON):給 app `{"type":"peer","state":"up"|"down"}`(主機上線／離線,剛連上時先告知目前狀態);給主機 `{"type":"app","state":"up"|"down","id":"<連線 id,32 位 hex>"}`(剛連上時先收到目前所有 app);丟棄回報 `{"type":"dropped","reason":"host_offline"}`(給 app)與 `{"type":"dropped","reason":"app_offline","id":"…"}`(給主機)。主機被新連線取代時 app 不會收到 `down`。
+- **控制訊息**(文字 JSON):給 app `{"type":"peer","state":"up"|"down"}`(主機上線／離線,剛連上時先告知目前狀態);給主機 `{"type":"app","state":"up"|"down","id":"<連線 id,32 位 hex>","scope":"device"|"pairing"}`(`scope` 只在 `up` 帶;剛連上時先收到目前所有 app);丟棄回報 `{"type":"dropped","reason":"host_offline"}`(給 app)與 `{"type":"dropped","reason":"app_offline","id":"…"}`(給主機)。主機被新連線取代時 app 不會收到 `down`。
 - **協定 ping**:文字訊息 `ping` 由執行環境自動回 `pong`,不喚醒 Durable Object、不計數。
-- **用量**:中繼服務不計用量、不排 alarm、不呼叫後台(#99、ADR-0021);額度由會員自己的 Cloudflare 帳號承擔。每台主機最多 3 支 app 裝置不變。
-- **日誌**:只有聚合事件(`connect`／`reject`／`close` 的角色與關閉碼),不記憑證、房間 id、匿名 id、裝置代號、連線 id、IP 與內容。
-- **中繼網址**:領憑證回的 `relayUrl` 取自會員的綁定(`relay_bindings.relay_url`),不再有後台的 `RELAY_URL` 設定(#101)。只收 `wss://` 加網域(可帶連接埠),帶路徑、query、fragment、帳密都視為不合規格。
-- **設定**:中繼只需要 `BACKEND_URL`(後台網址,用來抓憑證公鑰),沒設時不收連線(503)。部署到會員帳號時由 App 以 `plain_text` binding 帶入(見下方 manifest 的 `requiredVars`)。中繼不持有公鑰設定,更換後台簽章金鑰時不必動中繼(#96)。
+- **用量**:中繼服務不計用量、不排 alarm、不呼叫後台(#99、ADR-0021);額度由會員自己的 Cloudflare 帳號承擔。每台主機最多 3 條 app 連線不變。
+- **日誌**:只有聚合事件(`connect`／`reject`／`close` 的角色與關閉碼),不記金鑰、金鑰雜湊、房間 id、連線 id、IP 與內容。Cloudflare 的 invocation log 會記下請求 header(只對名稱含 `key` 等字樣的 header 值做啟發式遮蔽,`Purrdr-Room` 不在內),所以 `relay/wrangler.jsonc` 與上傳 metadata 都把 `observability.logs.invocation_logs` 設為 `false`(自訂的聚合日誌保留)。來源:Cloudflare 文件 Workers Logs「Invocation Logs」、Workers script upload API 的 `metadata.observability.logs`。
+- **中繼網址**:由主機中繼金鑰的設定碼帶給主機(ADR-0032);中繼服務自己不知道也不需要。後台領憑證回的 `relayUrl` 隨 #107 移除。
+- **設定**:不需要任何 binding 或變數(沒有 `BACKEND_URL`、不抓 JWKS、不連後台);信任模型與金鑰協定見 purrdr.host#ADR-0032。
 
 ### 版本查詢與可上傳的建置產物(#97、ADR-0021)
 
-- **版本查詢**:`GET /version`(不需憑證、只收 GET,其他方法 405),回 `{ "version": "1.0.0" }`,帶 `Cache-Control: no-store`。版本來自 `relay/version.json`,在打包時寫進程式。App 用它比對已部署的版本。
-- **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗憑證方式)就升 `relay/version.json`;App 只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
+- **版本查詢**:`GET /version`(不需金鑰、只收 GET,其他方法 405),回 `{ "version": "2.0.0" }`,帶 `Cache-Control: no-store`。版本來自 `relay/version.json`,在打包時寫進程式。App 用它比對已部署的版本。
+- **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗證方式;2.0.0 起改房間金鑰,與 1.x 不相容)就升 `relay/version.json`;App 只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
 - **取得產物**:`npm run build:relay`(本機以 `wrangler deploy --dry-run` 打包,不連 Cloudflare),輸出到 `relay-artifact/`(不進 git):
   - `index.js`:單一 ES module(minify,不含 source map),匯出 `default`(fetch 入口)與 `Room`(Durable Object)。
-  - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`、`requiredVars`(部署時必須由部署端提供的 `plain_text` 設定名稱,目前只有 `["BACKEND_URL"]`),以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding、`BACKEND_URL` 的 `{ type: "plain_text", name: "BACKEND_URL" }`(沒有 `text`,部署端填後台網址再上傳)與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
+  - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`、`requiredVars`(部署端必須提供的 `plain_text` 設定名稱,目前是空陣列),以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding、`observability`(關掉 invocation log)與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
 - **大小檢查**:壓縮後超過免費方案上限 3 MB 時 `build:relay` 失敗;CI 會跑這一步,測試在 `scripts/tests/relay-artifact.node-test.mjs`。
 
 ## stage 環境
