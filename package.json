@@ -10,7 +10,8 @@
     "dev": "wrangler dev",
     "test:relay": "vitest run --config relay/vitest.config.ts",
     "typecheck:relay": "wrangler types relay/worker-configuration.d.ts --strict-vars=false --config relay/wrangler.jsonc --check && tsc --noEmit -p relay",
-    "types:relay": "wrangler types relay/worker-configuration.d.ts --strict-vars=false --config relay/wrangler.jsonc"
+    "types:relay": "wrangler types relay/worker-configuration.d.ts --strict-vars=false --config relay/wrangler.jsonc",
+    "build:relay": "node scripts/relay-artifact.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

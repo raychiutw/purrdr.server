@@ -430,6 +430,15 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 - **中繼網址 `RELAY_URL`**(#87):後台 `wrangler.jsonc` 的 `vars`(production 與 `env.stage` 各一個;空字串 = 沒設)。目前值:production `wss://purrdr-relay.lean-lean.workers.dev`、stage `wss://purrdr-relay-stage.lean-lean.workers.dev`。格式 `wss://purrdr-relay.<子網域>.workers.dev`、stage 是 `wss://purrdr-relay-stage.<子網域>.workers.dev`(`<子網域>` 是 Cloudflare 帳號的 workers.dev 子網域,部署中繼服務時 `wrangler deploy` 會印出)。只收 `wss://` 加網域(可帶連接埠);帶路徑、query、fragment、帳密都視為不合規格,領憑證的回應就省略 `relayUrl`。網址是識別碼,可以進 repo;換網址只要改這個值並部署後台,app 不用發版。
 - **上線前要填的東西**(由使用者手動,不由 Agent 執行):`cd relay && npx wrangler secret put BACKEND_URL`(後台網址)、`npx wrangler secret put RELAY_REPORT_SECRET`(與後台同一把,見「中繼用量回報密鑰」),stage 加 `--env stage`;`npx wrangler deploy`(production 手動)。**stage 由 CI 自動部署**(`deploy-stage.yml` 在後台部署後接著部署 `purrdr-relay-stage`),但 stage 的兩個 secret 仍要先由使用者設好。`relay/wrangler.jsonc` 的 `RELAY_TICKET_PUBLIC_KEY` 是公鑰,更換後台簽章金鑰時要同步換。沒設 `BACKEND_URL` 或 `RELAY_REPORT_SECRET` 時不收連線(503),所以它們不列進 `secrets.required`。
 
+### 版本查詢與可上傳的建置產物(#97、ADR-0021)
+
+- **版本查詢**:`GET /version`(不需憑證、只收 GET,其他方法 405),回 `{ "version": "1.0.0" }`,帶 `Cache-Control: no-store`。版本來自 `relay/version.json`,在打包時寫進程式。App 用它比對已部署的版本。
+- **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗憑證方式)就升 `relay/version.json`;App 只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
+- **取得產物**:`npm run build:relay`(本機以 `wrangler deploy --dry-run` 打包,不連 Cloudflare),輸出到 `relay-artifact/`(不進 git):
+  - `index.js`:單一 ES module(minify,不含 source map),匯出 `default`(fetch 入口)與 `Room`(Durable Object)。
+  - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`,以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding 與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
+- **大小檢查**:壓縮後超過免費方案上限 3 MB 時 `build:relay` 失敗;CI 會跑這一步,測試在 `scripts/tests/relay-artifact.node-test.mjs`。
+
 ## stage 環境
 
 TestFlight 的 beta app 連 stage 後台,資料與 production 完全分開(決策見 [ADR-0001](adr/0001-stage-environment.md),名詞見 [`GLOSSARY.md`](../GLOSSARY.md))。`wrangler.jsonc` 的 `env.stage` 是一整組獨立宣告:bindings、vars、secrets 都**不會**從頂層繼承(其餘如 cron 也明確寫出,不依賴繼承規則),新增或修改頂層設定時要同步改 `env.stage`;`scripts/tests/wrangler-stage.node-test.mjs` 檢查兩邊的 vars、secrets 與 binding 有沒有漂移(`npm test` 會跑)。
