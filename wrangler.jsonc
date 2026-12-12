@@ -98,11 +98,12 @@
       "ratelimits": [
         { "name": "IP_RATE_LIMITER", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } }
       ],
-      // 識別碼多半與 production 相同(beta app 是同一個 bundle id,走 production APNs);只有 APPLE_KEY_ID、APNS_KEY_ID 是 stage 自己的金鑰「Purrdr Stage Key」(同一把同時給 Sign in with Apple 與 APNs)。
+      // 識別碼多半與 production 相同(Purrdr Beta 走 production APNs);差別是 APPLE_CLIENT_ID 是 Purrdr Beta 自己的 bundle id(purrdr.ios ADR-0035,另一顆 App),
+      // 另外 APPLE_KEY_ID、APNS_KEY_ID 是 stage 自己的金鑰「Purrdr Stage Key」(同一把同時給 Sign in with Apple 與 APNs)。
       "vars": {
         "PUSH_QUEUE_ENABLED": "true",
         "RELAY_URL": "wss://purrdr-relay-stage.lean-lean.workers.dev",
-        "APPLE_CLIENT_ID": "com.raychiu.purrdr",
+        "APPLE_CLIENT_ID": "com.raychiu.purrdr.beta",
         "APPLE_TEAM_ID": "8Z6WVFJ574",
         "APPLE_KEY_ID": "LSSR4KKRU9",
         "GOOGLE_CLIENT_IDS": "1026000701769-rvh7oog9r0f8svhrf2bvpbqp0vcfskft.apps.googleusercontent.com",
