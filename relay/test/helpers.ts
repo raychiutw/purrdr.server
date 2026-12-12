@@ -1,57 +1,34 @@
 import { env, exports } from "cloudflare:workers";
-import { SignJWT, importPKCS8 } from "jose";
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 
-/// 中繼服務測試的共用工具:假扮後台簽憑證、從 HTTP 入口開 WebSocket、假的後台公鑰清單端點。
+/// 中繼服務測試的共用工具:房間金鑰、從 HTTP 入口開 WebSocket、推送 app 金鑰清單。
 
-export const ROOM = "1".repeat(32);
-export const OTHER_ROOM = "2".repeat(32);
-export const SUB = "a".repeat(32);
-export const DEV_1 = "d1".repeat(32);
-export const DEV_2 = "d2".repeat(32);
-export const DEV_3 = "d3".repeat(32);
-export const DEV_4 = "d4".repeat(32);
+/// 32 bytes 的測試金鑰(64 位小寫 hex);每個測試的金鑰互不相同才看得出誰被放行。
+export const keyOf = (byte: string): string => byte.repeat(32);
+export const HOST_KEY = keyOf("a1");
+export const OTHER_HOST_KEY = keyOf("a2");
+export const APP_KEY_1 = keyOf("b1");
+export const APP_KEY_2 = keyOf("b2");
+export const APP_KEY_3 = keyOf("b3");
+export const APP_KEY_4 = keyOf("b4");
+export const PAIRING_KEY = keyOf("c1");
+export const PAIRING_KEY_2 = keyOf("c2");
 
-export type TicketOptions = {
-  role?: string;
-  room?: string;
-  sub?: string;
-  dev?: string | null;
-  /// 距離現在多少秒到期(負數 = 已過期)。
-  expiresIn?: number;
-  issuer?: string;
-  audience?: string;
-  privateKey?: CryptoKey;
-  /// 憑證標頭的 kid;預設是目前金鑰的 kid,null 表示不帶。
-  kid?: string | null;
-};
-
-export const CURRENT_KID = "test-key-current";
-export const PREVIOUS_KID = "test-key-previous";
-
-/// 用前一把金鑰簽憑證的選項(換金鑰期間舊憑證)。
-export async function previousKeyOptions(): Promise<Pick<TicketOptions, "privateKey" | "kid">> {
-  return { privateKey: await importPKCS8(env.TEST_RELAY_TICKET_PREVIOUS_PRIVATE_KEY, "ES256"), kid: PREVIOUS_KID };
+export function fromHex(hex: string): Uint8Array {
+  return new Uint8Array(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
 }
 
-export async function ticket(options: TicketOptions = {}): Promise<string> {
-  const role = options.role ?? "host";
-  const claims: Record<string, unknown> = { role, room: options.room ?? ROOM };
-  const dev = options.dev === undefined ? (role === "app" ? DEV_1 : null) : options.dev;
-  if (dev !== null) {
-    claims.dev = dev;
-  }
-  const now = Math.floor(Date.now() / 1000);
-  const key = options.privateKey ?? (await importPKCS8(env.TEST_RELAY_TICKET_PRIVATE_KEY, "ES256"));
-  return new SignJWT(claims)
-    .setProtectedHeader({ alg: "ES256", ...(options.kid === null ? {} : { kid: options.kid ?? CURRENT_KID }) })
-    .setIssuer(options.issuer ?? "purrdr-backend")
-    .setAudience(options.audience ?? "purrdr-relay")
-    .setSubject(options.sub ?? SUB)
-    .setIssuedAt(now)
-    .setExpirationTime(now + (options.expiresIn ?? 120))
-    .sign(key);
+export function toHex(bytes: Uint8Array): string {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+
+/// SHA-256(解碼後的 32 bytes),寫成 64 位小寫 hex:房間 id 與金鑰雜湊都是這個。
+export async function hashOf(keyHex: string): Promise<string> {
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", fromHex(keyHex))));
+}
+
+export const ROOM = await hashOf(HOST_KEY);
+export const OTHER_ROOM = await hashOf(OTHER_HOST_KEY);
 
 export type Frame = string | ArrayBuffer;
 
@@ -130,28 +107,53 @@ function describe(frame: Frame): string {
 
 export type Upgrade = { response: Response; client: Client | null };
 
-/// 從 HTTP 入口升級成 WebSocket;失敗(沒升級)時 client 是 null,回傳原本的回應。
-export async function connect(token: string | null, extra: Record<string, string> = {}): Promise<Upgrade> {
-  const headers: Record<string, string> = { upgrade: "websocket", ...extra };
-  if (token !== null) {
-    headers.authorization = `Bearer ${token}`;
-  }
-  const response = await exports.default.fetch("https://relay.test/", { headers });
+async function upgrade(path: string, headers: Record<string, string>): Promise<Upgrade> {
+  const response = await exports.default.fetch(`https://relay.test${path}`, { headers: { upgrade: "websocket", ...headers } });
   const socket = response.webSocket;
   return { response, client: socket ? new Client(socket) : null };
 }
 
-export async function open(options: TicketOptions): Promise<Client> {
-  const { response, client } = await connect(await ticket(options));
-  expect(response.status, "upgrade should succeed").toBe(101);
+/// 主機連線;`key` 為 null 時不帶 header。
+export function connectHost(key: string | null = HOST_KEY, extra: Record<string, string> = {}): Promise<Upgrade> {
+  return upgrade("/v1/host", { ...(key === null ? {} : { "purrdr-relay-key": key }), ...extra });
+}
+
+/// app 連線;`room`、`key` 為 null 時不帶 header。
+export function connectApp(key: string | null, room: string | null = ROOM, extra: Record<string, string> = {}): Promise<Upgrade> {
+  return upgrade("/v1/app", { ...(room === null ? {} : { "purrdr-room": room }), ...(key === null ? {} : { "purrdr-relay-key": key }), ...extra });
+}
+
+export async function openHost(key = HOST_KEY): Promise<Client> {
+  const { response, client } = await connectHost(key);
+  expect(response.status, "host upgrade should succeed").toBe(101);
   return client!;
 }
 
-export const openHost = (options: TicketOptions = {}) => open({ role: "host", ...options });
-export const openApp = (options: TicketOptions = {}) => open({ role: "app", ...options });
+export type KeyEntry = { key: string; scope: "device" | "pairing" };
 
-export function toHex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+/// 把整份 app 金鑰清單交給房間,等到中繼回 applied(回覆的筆數與送出的相同)。
+export async function publishKeys(host: Client, entries: KeyEntry[]): Promise<void> {
+  const keys = await Promise.all(entries.map(async ({ key, scope }) => ({ hash: await hashOf(key), scope })));
+  const before = host.controls().filter((control) => control.type === "app_keys").length;
+  host.send(JSON.stringify({ type: "app_keys", v: 1, keys }));
+  await host.until(() => (host.controls().filter((control) => control.type === "app_keys").length > before ? true : null), "app_keys reply");
+  const reply = host.controls().filter((control) => control.type === "app_keys").at(-1)!;
+  expect(reply).toEqual({ type: "app_keys", state: "applied", count: entries.length });
+}
+
+export const devices = (...keys: string[]): KeyEntry[] => keys.map((key) => ({ key, scope: "device" }));
+
+/// 開主機並交出清單,回傳主機連線:大多數測試的起點。
+export async function startRoom(entries: KeyEntry[] = devices(APP_KEY_1, APP_KEY_2, APP_KEY_3, APP_KEY_4)): Promise<Client> {
+  const host = await openHost();
+  await publishKeys(host, entries);
+  return host;
+}
+
+export async function openApp(key = APP_KEY_1, room = ROOM): Promise<Client> {
+  const { response, client } = await connectApp(key, room);
+  expect(response.status, "app upgrade should succeed").toBe(101);
+  return client!;
 }
 
 export function bytes(...values: number[]): Uint8Array {
@@ -161,7 +163,7 @@ export function bytes(...values: number[]): Uint8Array {
 /// 把連線 id(32 hex)接在 payload 前面,組出主機要送的格式。
 export function toApp(id: string, payload: Uint8Array): Uint8Array {
   const out = new Uint8Array(16 + payload.length);
-  out.set(new Uint8Array(id.match(/../g)!.map((pair) => parseInt(pair, 16))), 0);
+  out.set(fromHex(id), 0);
   out.set(payload, 16);
   return out;
 }
@@ -172,50 +174,10 @@ export function split(frame: Frame): { id: string; payload: number[] } {
   return { id: toHex(view.slice(0, 16)), payload: [...view.slice(16)] };
 }
 
-/// 假的後台:提供公鑰清單,回應內容由測試決定。
-export class FakeBackend {
-  /// 公鑰清單端點的回應;預設只有目前金鑰。
-  jwksKeys: unknown[] = [];
-  jwksStatus = 200;
-  jwksCalls = 0;
-  private spy: ReturnType<typeof vi.spyOn> | undefined;
-
-  install() {
-    this.jwksKeys = [JSON.parse(env.TEST_RELAY_TICKET_PUBLIC_JWK)];
-    this.jwksStatus = 200;
-    this.jwksCalls = 0;
-    const original = globalThis.fetch;
-    this.spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (request.url === "https://backend.test/v1/relay/jwks" && request.method === "GET") {
-        this.jwksCalls += 1;
-        return this.jwksStatus === 200 ? Response.json({ keys: this.jwksKeys }) : new Response("{}", { status: this.jwksStatus });
-      }
-      return original(input, init);
-    });
-  }
-
-  uninstall() {
-    this.spy?.mockRestore();
-  }
-}
-
 export function roomStub(room = ROOM) {
   return env.ROOM.get(env.ROOM.idFromName(room));
 }
 
-/// 所有中繼測試共用的假後台(公鑰清單),由 setup.ts 每個測試前安裝、之後移除。
-export const backend = new FakeBackend();
-
-const CLOCK_BASE = Date.now();
-let testEpoch = 0;
-
-/// 每個測試換一段不重疊的虛擬時間(間隔 4 小時),讓上一個測試留在中繼服務裡的公鑰清單快取一定算過期。
-export function nextTestEpoch() {
-  testEpoch += 1;
-}
-
-/// 把現在設成「這個測試的起點往後 minutes 分鐘」;要在簽憑證之前呼叫,測試結束由 vi.restoreAllMocks 還原。
-export function jwksCacheExpired(minutes = 10) {
-  vi.spyOn(Date, "now").mockReturnValue(CLOCK_BASE + testEpoch * 4 * 3_600_000 + minutes * 60_000);
+export async function errorCode(response: Response): Promise<string> {
+  return ((await response.json()) as { error: { code: string } }).error.code;
 }

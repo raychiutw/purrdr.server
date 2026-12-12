@@ -13,8 +13,8 @@ export const GZIP_LIMIT_BYTES = 3 * 1024 * 1024;
 const root = fileURLToPath(new URL("..", import.meta.url));
 const relayConfigPath = join(root, "relay", "wrangler.jsonc");
 const MAIN_MODULE = "index.js";
-/// 部署時由部署端以 plain_text binding 帶入的設定名稱(ADR-0021):中繼只需要後台網址來抓憑證公鑰。
-const REQUIRED_VARS = ["BACKEND_URL"];
+/// 部署時由部署端帶入的 plain_text 設定名稱:中繼自己驗房間金鑰(ADR-0032),不需要任何一個。
+const REQUIRED_VARS = [];
 
 // wrangler.jsonc 只有整行註解,濾掉再 parse。
 function readRelayConfig() {
@@ -45,7 +45,7 @@ export function buildRelayArtifact({ outDir = join(root, "relay-artifact"), gzip
     // plain_text binding 的 text 由部署端填,產物不帶值。
     const varBindings = REQUIRED_VARS.map((name) => ({ type: "plain_text", name }));
     const migration = config.migrations[0];
-    const updateMetadata = { main_module: MAIN_MODULE, compatibility_date: config.compatibility_date, bindings: [...bindings, ...varBindings] };
+    const updateMetadata = { main_module: MAIN_MODULE, compatibility_date: config.compatibility_date, bindings: [...bindings, ...varBindings], observability: config.observability };
     const manifest = {
       version,
       mainModule: MAIN_MODULE,

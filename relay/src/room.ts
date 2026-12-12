@@ -1,21 +1,33 @@
 import { DurableObject } from "cloudflare:workers";
 import { errorResponse, RelayError } from "./errors";
 
-/// 一台主機一個房間(purrdr.server#77、ADR-0018、ADR-0019):Hibernation API、SQLite-backed。
-/// - 主機單連線(新的取代舊的);app 最多 3 條,同一個裝置代號重連取代自己。
+/// 一台主機一個房間(purrdr.server#77、ADR-0018、ADR-0032):Hibernation API、SQLite-backed。
+/// - 主機單連線(新的取代舊的);app 最多 3 條,同一把 app 金鑰(以雜湊區分)重連取代自己。
+/// - 主機以文字訊息整份推送 app 金鑰雜湊清單,存在房間儲存空間;清單外的 app 進不來,被移除的 device 金鑰立刻斷線。
 /// - 每條 app 連線有不透明的連線 id;app → 主機的資料前面接 16 位元組的連線 id,主機 → app 同樣用前綴指定對象。
 /// - 不暫存:對方不在線就丟棄並回報。協定 ping 由執行環境自動回 pong,不喚醒這裡。
-/// - 日誌只留聚合數字,不記憑證、房間 id、匿名 id、裝置代號、連線 id、IP 或內容。
+/// - 日誌只留聚合數字,不記金鑰、金鑰雜湊、房間 id、連線 id、IP 或內容。
 
 const APP_LIMIT = 3;
 const CONNECTION_ID_BYTES = 16;
 const CLOSE_REPLACED = 4000;
+const CLOSE_REVOKED = 4001;
 const CLOSE_UNSUPPORTED = 1003;
+const MAX_KEYS = 256;
+const MAX_LIST_BYTES = 32 * 1024;
+const PAIRING_TTL_MS = 5 * 60_000;
+const HEX_64 = /^[0-9a-f]{64}$/;
+const STORAGE_KEY = "appKeys";
+
+type KeyScope = "device" | "pairing";
+
+/// 房間存的清單:雜湊 → scope;配對用金鑰另記作廢時間(第一次收到起算,重送不延長)。
+type StoredKeys = { scopes: Record<string, KeyScope>; pairingExpiresAt: Record<string, number> };
 
 /// 連線的角色:主機服務或 app。
 export type RelayRole = "host" | "app";
 
-type Attachment = { role: RelayRole; dev: string | null; id: string | null; gone: boolean };
+type Attachment = { role: RelayRole; keyHash: string | null; scope: KeyScope | null; id: string | null; gone: boolean };
 
 function toHex(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -74,10 +86,17 @@ export class Room extends DurableObject<Env> {
 
   private async admit(request: Request): Promise<Response> {
     const role = request.headers.get("x-relay-role") as RelayRole;
-    const dev = request.headers.get("x-relay-dev");
+    const keyHash = role === "app" ? request.headers.get("x-relay-key-hash")! : null;
+    let scope: KeyScope | null = null;
+    if (role === "app") {
+      scope = await this.scopeFor(keyHash!);
+      if (scope === null) {
+        throw new RelayError(401, "relay_unauthorized", "The relay key is missing, invalid or not allowed.");
+      }
+    }
 
     const apps = this.live("app");
-    if (role === "app" && !apps.some(({ att }) => att.dev === dev) && apps.length >= APP_LIMIT) {
+    if (role === "app" && !apps.some(({ att }) => att.keyHash === keyHash) && apps.length >= APP_LIMIT) {
       throw new RelayError(409, "relay_device_limit", "This host already has the maximum number of connected devices.");
     }
 
@@ -87,7 +106,7 @@ export class Room extends DurableObject<Env> {
         this.retire(ws, CLOSE_REPLACED, "replaced");
       }
     } else {
-      for (const { ws, att } of apps.filter(({ att }) => att.dev === dev)) {
+      for (const { ws, att } of apps.filter(({ att }) => att.keyHash === keyHash)) {
         this.retire(ws, CLOSE_REPLACED, "replaced");
         for (const host of this.live("host")) {
           this.notify(host.ws, { type: "app", state: "down", id: att.id });
@@ -99,23 +118,64 @@ export class Room extends DurableObject<Env> {
     const [client, server] = [pair[0], pair[1]];
     const id = role === "app" ? toHex(crypto.getRandomValues(new Uint8Array(CONNECTION_ID_BYTES))) : null;
     this.ctx.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ role, dev, id, gone: false } satisfies Attachment);
+    server.serializeAttachment({ role, keyHash, scope, id, gone: false } satisfies Attachment);
 
     if (role === "host") {
       for (const { ws, att } of this.live("app")) {
-        this.notify(server, { type: "app", state: "up", id: att.id });
+        this.notify(server, { type: "app", state: "up", id: att.id, scope: att.scope });
         this.notify(ws, { type: "peer", state: "up" });
       }
     } else {
       const hosts = this.live("host");
       this.notify(server, { type: "peer", state: hosts.length > 0 ? "up" : "down" });
       for (const host of hosts) {
-        this.notify(host.ws, { type: "app", state: "up", id });
+        this.notify(host.ws, { type: "app", state: "up", id, scope });
       }
     }
 
     console.log(JSON.stringify({ event: "connect", role }));
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /// 這把金鑰雜湊目前的 scope;不在清單、或配對用的已過 5 分鐘就是 null。
+  private async scopeFor(keyHash: string): Promise<KeyScope | null> {
+    const stored = await this.ctx.storage.get<StoredKeys>(STORAGE_KEY);
+    const scope = stored?.scopes[keyHash];
+    if (scope === undefined) {
+      return null;
+    }
+    if (scope === "pairing" && Date.now() >= (stored!.pairingExpiresAt[keyHash] ?? 0)) {
+      return null;
+    }
+    return scope;
+  }
+
+  /// 驗證並套用主機送來的整份清單;不合格整份拒絕、保留舊清單。
+  private async applyKeyList(host: WebSocket, text: string) {
+    const parsed = parseKeyList(text);
+    if (parsed === null) {
+      this.notify(host, { type: "app_keys", state: "rejected" });
+      return;
+    }
+    const previous = await this.ctx.storage.get<StoredKeys>(STORAGE_KEY);
+    const now = Date.now();
+    const next: StoredKeys = { scopes: {}, pairingExpiresAt: {} };
+    for (const { hash, scope } of parsed) {
+      next.scopes[hash] = scope;
+      if (scope === "pairing") {
+        next.pairingExpiresAt[hash] = previous?.scopes[hash] === "pairing" ? (previous.pairingExpiresAt[hash] ?? now + PAIRING_TTL_MS) : now + PAIRING_TTL_MS;
+      }
+    }
+    await this.ctx.storage.put(STORAGE_KEY, next);
+
+    // 配對連線不踢(核准事件還要經它送達),只擋新的;device 金鑰被移除就立刻斷線。
+    for (const { ws, att } of this.live("app")) {
+      if (att.scope === "device" && next.scopes[att.keyHash!] !== "device") {
+        this.retire(ws, CLOSE_REVOKED, "revoked");
+        this.notify(host, { type: "app", state: "down", id: att.id });
+      }
+    }
+    this.notify(host, { type: "app_keys", state: "applied", count: parsed.length });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -124,7 +184,14 @@ export class Room extends DurableObject<Env> {
       return;
     }
     if (typeof message === "string") {
-      // 資料一律是二進位;文字訊息(協定 ping 除外,它在這之前就被自動回覆了)不是合法的客戶端。
+      if (att.role === "host") {
+        // 主機的文字訊息是控制訊息(協定 ping 在這之前就被自動回覆了);認不得的 type 忽略。
+        if (looksLikeKeyList(message)) {
+          await this.applyKeyList(ws, message);
+        }
+        return;
+      }
+      // app 的資料一律是二進位;文字訊息不是合法的客戶端。
       ws.close(CLOSE_UNSUPPORTED, "binary only");
       return;
     }
@@ -185,4 +252,42 @@ export class Room extends DurableObject<Env> {
       }
     }
   }
+}
+
+/// 只看 type 決定要不要處理;其餘欄位交給 parseKeyList 嚴格檢查。壞掉的 JSON 當成要處理的清單(回 rejected)。
+function looksLikeKeyList(text: string): boolean {
+  if (text.length > MAX_LIST_BYTES) {
+    return true;
+  }
+  try {
+    return (JSON.parse(text) as { type?: unknown } | null)?.type === "app_keys";
+  } catch {
+    return true;
+  }
+}
+
+/// 嚴格解析 `{"type":"app_keys","v":1,"keys":[{"hash","scope"}]}`;任何不合格回 null。
+function parseKeyList(text: string): { hash: string; scope: KeyScope }[] | null {
+  if (new TextEncoder().encode(text).byteLength > MAX_LIST_BYTES) {
+    return null;
+  }
+  let body: { type?: unknown; v?: unknown; keys?: unknown };
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (body === null || typeof body !== "object" || body.type !== "app_keys" || body.v !== 1 || !Array.isArray(body.keys) || body.keys.length > MAX_KEYS) {
+    return null;
+  }
+  const seen = new Set<string>();
+  const entries: { hash: string; scope: KeyScope }[] = [];
+  for (const item of body.keys as { hash?: unknown; scope?: unknown }[]) {
+    if (item === null || typeof item !== "object" || typeof item.hash !== "string" || !HEX_64.test(item.hash) || (item.scope !== "device" && item.scope !== "pairing") || seen.has(item.hash)) {
+      return null;
+    }
+    seen.add(item.hash);
+    entries.push({ hash: item.hash, scope: item.scope });
+  }
+  return entries;
 }
