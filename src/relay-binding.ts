@@ -1,5 +1,6 @@
 import { ApiError, readJson, requireString } from "./http";
 import { normalizeRelayUrl } from "./relay-url";
+import { minimumRelayVersion, relayUpdateRequired } from "./relay-version";
 import { parseDeviceId } from "./tokens";
 
 /// 會員綁定 Cloudflare 帳號(#98、ADR-0021)。只存非機密資料,不存 Cloudflare API 權杖或其雜湊。
@@ -17,6 +18,10 @@ export type RelayBinding = {
   updatedAt: string;
   /** 這個 Cloudflare 帳號是否還有其他會員綁定(有的話 app 不能刪帳號裡的 Worker)。 */
   sharedWithOtherMembers: boolean;
+  /** 中繼版本低於營運者設定的最低版本(#100);沒設最低版本時永遠是 false。 */
+  updateRequired: boolean;
+  /** 營運者設定的最低中繼版本,沒設是 null。 */
+  minRelayVersion: string | null;
   tokens: RelayBindingToken[];
 };
 
@@ -59,6 +64,8 @@ export async function relayBindingView(env: Env, memberId: string): Promise<Rela
     updatedDeviceId: row.updated_device_id,
     updatedAt: new Date(row.updated_at).toISOString(),
     sharedWithOtherMembers: others !== null,
+    updateRequired: relayUpdateRequired(env, row.relay_version),
+    minRelayVersion: minimumRelayVersion(env),
     tokens: tokens.map((token) => ({
       tokenId: token.token_id,
       expiresAt: token.expires_at === null ? null : new Date(token.expires_at).toISOString(),
@@ -135,8 +142,10 @@ export async function reportRelayToken(env: Env, memberId: string, request: Requ
   return (await relayBindingView(env, memberId))!;
 }
 
-/// 發憑證用:會員綁定的中繼網址,沒綁定是 null。
-export async function memberRelayUrl(env: Env, memberId: string): Promise<string | null> {
-  const row = await env.DB.prepare("SELECT relay_url FROM relay_bindings WHERE member_id = ?").bind(memberId).first<{ relay_url: string }>();
-  return row?.relay_url ?? null;
+/// 發憑證用:會員綁定的中繼網址與是否需要更新,沒綁定是 null。
+export async function memberRelayTarget(env: Env, memberId: string): Promise<{ relayUrl: string; updateRequired: boolean } | null> {
+  const row = await env.DB.prepare("SELECT relay_url, relay_version FROM relay_bindings WHERE member_id = ?")
+    .bind(memberId)
+    .first<{ relay_url: string; relay_version: string }>();
+  return row === null ? null : { relayUrl: row.relay_url, updateRequired: relayUpdateRequired(env, row.relay_version) };
 }

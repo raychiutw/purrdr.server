@@ -11,4 +11,6 @@ interface Env {
   RELAY_TICKET_PREVIOUS_PUBLIC_KEYS?: string;
   /** 中繼服務回報用量時帶的共享密鑰(Bearer),至少 32 bytes 隨機值。沒設定時回報入口回 503 relay_unavailable。 */
   RELAY_REPORT_SECRET?: string;
+  /** 最低中繼版本(語意化版本,#100):會員的中繼版本低於它時,憑證照發但回應標註需要更新。沒設或不合法 = 不標註。 */
+  RELAY_MIN_VERSION?: string;
 }
