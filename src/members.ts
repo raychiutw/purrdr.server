@@ -1,6 +1,6 @@
 import type { Provider, VerifiedIdentity } from "./identity";
 import { pushUsageView, type PushUsage } from "./daily-limit";
-import { newRelayAnonId, relayView, type RelayUsage } from "./relay";
+import { newRelayAnonId } from "./relay";
 import { decryptAppleToken, encryptAppleToken } from "./token-encryption";
 
 /// 寫入前加密 Apple refresh token(沒有就是 null,讓 COALESCE 保留舊值)。
@@ -14,15 +14,10 @@ export type MemberView = {
   identities: { provider: Provider; email: string | null; linkedAt: string }[];
   /** 今日推播用量(#36):每日上限、已送則數、下次歸零時間(UTC)。 */
   pushUsage: PushUsage;
-  /** 這位會員是否由營運者開通 Relay Mode(#66);沒開通時 app 不顯示「中繼模式」。 */
-  relayMode: boolean;
-  /** 今日中繼用量(#66):每日上限、已用則數、下次歸零時間(UTC);形狀同 pushUsage。 */
-  relayUsage: RelayUsage;
 };
 
 export async function memberView(env: Env, memberId: string): Promise<MemberView> {
   const pushUsage = await pushUsageView(env, memberId);
-  const { relayMode, relayUsage } = await relayView(env, memberId);
   const { results } = await env.DB.prepare(
     "SELECT provider, email, linked_at FROM identities WHERE member_id = ? ORDER BY linked_at, provider",
   )
@@ -32,8 +27,6 @@ export async function memberView(env: Env, memberId: string): Promise<MemberView
     id: memberId,
     identities: results.map((row) => ({ provider: row.provider, email: row.email, linkedAt: new Date(row.linked_at).toISOString() })),
     pushUsage,
-    relayMode,
-    relayUsage,
   };
 }
 

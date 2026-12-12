@@ -1,5 +1,5 @@
 // Purrdr 中繼服務(purrdr.server#77、ADR-0018、ADR-0019):獨立的 Worker,不連 D1、不存會員資料。
-// 只驗後台簽的憑證,把主機與 app 之間端對端加密的密文轉送過去。上線由使用者手動 deploy,見 docs/backend.md「中繼服務」。
+// 只驗後台簽的憑證,把主機與 app 之間端對端加密的密文轉送過去。由 App 部署到會員自己的 Cloudflare 帳號(ADR-0021),不在 Purrdr 帳號部署,見 docs/backend.md「中繼服務」。
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "purrdr-relay",
@@ -10,17 +10,7 @@
   "observability": { "enabled": true },
   // Free 方案只能用 SQLite-backed 的 Durable Object。
   "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
   // 驗憑證的公鑰不寫在這裡:中繼向 BACKEND_URL 的 /v1/relay/jwks 抓公鑰清單並快取(#96)。
   // BACKEND_URL(後台網址)由部署端以 plain_text binding 帶入,沒設時中繼服務不收連線(503)。
-  "env": {
-    "stage": {
-      "name": "purrdr-relay-stage",
-      "workers_dev": true,
-      "preview_urls": false,
-      "observability": { "enabled": true },
-      "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
-      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
-    }
-  }
 }

@@ -2,7 +2,7 @@ import { calculateJwkThumbprint, exportJWK, importPKCS8, importSPKI, SignJWT, ty
 import { MAX_HOST_NAME_LENGTH, readLabel } from "./host-label";
 import { ApiError, readJson, requireString } from "./http";
 import { pairingKeyHash } from "./pairing";
-import { DEVICE_REPORT_FRESH_MS, newRelayAnonId, RELAY_DEVICE_LIMIT } from "./relay";
+import { newRelayAnonId } from "./relay";
 import { memberRelayTarget } from "./relay-binding";
 import { minimumRelayVersion } from "./relay-version";
 import { parseDeviceId } from "./tokens";
@@ -114,12 +114,6 @@ export async function issueAppTicket(env: Env, memberId: string, request: Reques
   const anonId = await anonIdOf(env, memberId);
 
   const code = await deviceCode(env, deviceId, row.room_id);
-  const others = await env.DB.prepare("SELECT COUNT(*) AS count FROM relay_room_devices WHERE room_id = ? AND reported_at >= ? AND device_code != ?")
-    .bind(row.room_id, now - DEVICE_REPORT_FRESH_MS, code)
-    .first<{ count: number }>();
-  if ((others?.count ?? 0) >= RELAY_DEVICE_LIMIT) {
-    throw new ApiError(409, "relay_device_limit", `This host already has ${RELAY_DEVICE_LIMIT} devices connected.`);
-  }
   return signTicket(env, memberId, { role: "app", room: row.room_id, dev: code }, anonId, now);
 }
 

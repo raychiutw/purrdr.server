@@ -30,7 +30,7 @@ export function buildRelayArtifact({ outDir = join(root, "relay-artifact"), gzip
   const { version } = JSON.parse(readFileSync(join(root, "relay", "version.json"), "utf8"));
   const bundleDir = mkdtempSync(join(tmpdir(), "relay-bundle-"));
   try {
-    // --env="" 指頂層設定(設定檔另有 stage 環境)。
+   
     const wranglerBin = join(root, "node_modules", "wrangler", "bin", "wrangler.js");
     execFileSync(process.execPath, [wranglerBin, "deploy", "--dry-run", "--minify", "--env=", "--outdir", bundleDir, "--config", relayConfigPath], { cwd: root, stdio: "pipe" });
 

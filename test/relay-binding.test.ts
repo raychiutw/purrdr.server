@@ -281,10 +281,9 @@ describe("發中繼憑證的中繼網址", () => {
     expect(rebound.host.body.relayUrl).toBe("wss://purrdr-relay.member-b.workers.dev");
   });
 
-  it("不需要營運者開通、也不檢查每日額度", async () => {
+  it("綁定的會員就發憑證,不需要營運者開通", async () => {
     const me = await member();
     await bind(me);
-    await env.DB.prepare("UPDATE members SET relay_mode = 0, daily_relay_limit = 0 WHERE id = ?").bind(me.id).run();
 
     const { app, host } = await pairingTickets(me);
 
