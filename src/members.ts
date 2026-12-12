@@ -1,6 +1,5 @@
 import type { Provider, VerifiedIdentity } from "./identity";
 import { pushUsageView, type PushUsage } from "./daily-limit";
-import { newRelayAnonId } from "./relay-anon-id";
 import { decryptAppleToken, encryptAppleToken } from "./token-encryption";
 
 /// 寫入前加密 Apple refresh token(沒有就是 null,讓 COALESCE 保留舊值)。
@@ -60,7 +59,7 @@ export async function createMember(env: Env, identity: VerifiedIdentity, appleRe
   const id = crypto.randomUUID();
   const now = Date.now();
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO members (id, created_at, relay_anon_id) VALUES (?, ?, ?)").bind(id, now, newRelayAnonId()),
+    env.DB.prepare("INSERT INTO members (id, created_at) VALUES (?, ?)").bind(id, now),
     insertIdentityStatement(env, id, identity, await sealedAppleToken(env, identity, appleRefreshToken), now),
   ]);
   return id;
