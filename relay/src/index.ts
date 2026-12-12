@@ -1,4 +1,5 @@
-import { importSPKI, jwtVerify } from "jose";
+import { decodeProtectedHeader, jwtVerify } from "jose";
+import { keyForTicket } from "./jwks";
 import { Room } from "./room";
 import { errorResponse, RelayError } from "./errors";
 import relayVersion from "../version.json";
@@ -15,28 +16,31 @@ const HEX_64 = /^[0-9a-f]{64}$/;
 
 export type VerifiedTicket = { role: "host" | "app"; room: string; sub: string; dev: string | null };
 
-let cachedKey: { pem: string; key: CryptoKey } | undefined;
-
-async function publicKey(pem: string): Promise<CryptoKey> {
-  if (cachedKey?.pem !== pem) {
-    cachedKey = { pem, key: await importSPKI(pem, "ES256") };
-  }
-  return cachedKey.key;
-}
-
 function invalidTicket(): RelayError {
   return new RelayError(401, "invalid_relay_ticket", "The relay ticket is missing, invalid or expired.");
 }
 
-/// 驗簽名、到期、發行者與對象,再檢查內容欄位的格式;任何一項不對都是同一個 401(不透露哪一項)。
+/// 依 kid 取後台公鑰清單中的公鑰驗簽名、到期、發行者與對象,再檢查內容欄位的格式;任何一項不對都是同一個 401(不透露哪一項)。
 export async function verifyTicket(env: Env, request: Request): Promise<VerifiedTicket> {
   const token = /^Bearer (.+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (token === undefined) {
     throw invalidTicket();
   }
   let claims: Record<string, unknown>;
+  let publicKey: CryptoKey | null;
   try {
-    const verified = await jwtVerify(token, await publicKey(env.RELAY_TICKET_PUBLIC_KEY), {
+    publicKey = await keyForTicket(env.BACKEND_URL!, decodeProtectedHeader(token));
+  } catch (error) {
+    if (error instanceof RelayError) {
+      throw error;
+    }
+    throw invalidTicket();
+  }
+  if (publicKey === null) {
+    throw invalidTicket();
+  }
+  try {
+    const verified = await jwtVerify(token, publicKey, {
       issuer: ISSUER,
       audience: AUDIENCE,
       algorithms: ["ES256"],

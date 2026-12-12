@@ -1,4 +1,4 @@
-import { importPKCS8, SignJWT } from "jose";
+import { calculateJwkThumbprint, exportJWK, importPKCS8, importSPKI, SignJWT, type JWK } from "jose";
 import { nextUtcMidnight } from "./daily-limit";
 import { MAX_HOST_NAME_LENGTH, readLabel } from "./host-label";
 import { ApiError, readJson, requireString } from "./http";
@@ -166,16 +166,60 @@ async function signTicket(
   }
   const issuedAt = Math.floor(now / 1000);
   const expiresAt = issuedAt + RELAY_TICKET_LIFETIME_SECONDS;
+  const privateKey = await importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256", { extractable: true });
   const ticket = await new SignJWT({ ...claims })
-    .setProtectedHeader({ alg: "ES256" })
+    .setProtectedHeader({ alg: "ES256", kid: await keyId(await publicJwkOf(privateKey)) })
     .setIssuer(ISSUER)
     .setAudience(AUDIENCE)
     .setSubject(anonId)
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
-    .sign(await importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256"));
+    .sign(privateKey);
   const relayUrl = relayServiceUrl(env);
   return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString(), ...(relayUrl === null ? {} : { relayUrl }) };
+}
+
+/// `kid` 是公鑰的 RFC 7638 指紋,不必另外設定,簽章與清單永遠一致。
+async function keyId(publicJwk: JWK): Promise<string> {
+  return calculateJwkThumbprint(publicJwk, "sha256");
+}
+
+async function publicJwkOf(privateKey: CryptoKey): Promise<JWK> {
+  const { kty, crv, x, y } = await exportJWK(privateKey);
+  return { kty, crv, x, y };
+}
+
+/// 公開的公鑰清單(JWKS):目前簽章金鑰加上 `RELAY_TICKET_PREVIOUS_PUBLIC_KEYS`(SPKI PEM 的 JSON 陣列)裡換金鑰前的舊公鑰,
+/// 換金鑰期間新舊憑證都能驗。沒設簽章金鑰時回 503。
+export async function relayJwks(env: Env): Promise<{ keys: JWK[] }> {
+  if (!env.RELAY_TICKET_PRIVATE_KEY) {
+    throw new ApiError(503, "relay_unavailable", "Relay Mode isn't available right now.");
+  }
+  const publicJwks = [await publicJwkOf(await importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256", { extractable: true }))];
+  for (const pem of previousPublicKeys(env)) {
+    const { kty, crv, x, y } = await exportJWK(await importSPKI(pem, "ES256", { extractable: true }));
+    publicJwks.push({ kty, crv, x, y });
+  }
+  const keys: JWK[] = [];
+  for (const publicJwk of publicJwks) {
+    const kid = await keyId(publicJwk);
+    if (!keys.some((key) => key.kid === kid)) {
+      keys.push({ ...publicJwk, kid, alg: "ES256", use: "sig" });
+    }
+  }
+  return { keys };
+}
+
+function previousPublicKeys(env: Env): string[] {
+  if (!env.RELAY_TICKET_PREVIOUS_PUBLIC_KEYS) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(env.RELAY_TICKET_PREVIOUS_PUBLIC_KEYS);
+    return Array.isArray(parsed) ? parsed.filter((pem): pem is string => typeof pem === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 /// 環境設定 `RELAY_URL` 轉成給 app 與主機服務的中繼網址:只收 `wss://` 加網域(可帶連接埠),

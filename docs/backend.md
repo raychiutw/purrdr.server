@@ -295,8 +295,11 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out relay-ticket.pem
 npx wrangler secret put RELAY_TICKET_PRIVATE_KEY < relay-ticket.pem          # production
 npx wrangler secret put RELAY_TICKET_PRIVATE_KEY --env stage < relay-ticket.pem   # stage(可用另一把)
-openssl pkey -in relay-ticket.pem -pubout                                    # 公鑰,給中繼服務設定(#77)
 ```
+
+**公鑰清單(#96、ADR-0021)**:`GET /v1/relay/jwks`(不用登入,`Cache-Control: public, max-age=300`)回 `{ keys: [...] }`,列出目前簽章金鑰的公鑰與 `RELAY_TICKET_PREVIOUS_PUBLIC_KEYS`(SPKI PEM 字串的 JSON 陣列,選用 var)裡的舊公鑰;`kid` 是公鑰的 RFC 7638 SHA-256 指紋,後台簽的憑證標頭帶同一個 `kid`。中繼服務向 `BACKEND_URL` 抓清單並快取,依 `kid` 選金鑰,所以換金鑰不必重新部署中繼。沒設簽章金鑰時回 503 `relay_unavailable`。
+
+換金鑰:先把舊公鑰(`openssl pkey -in 舊.pem -pubout`)加進 `RELAY_TICKET_PREVIOUS_PUBLIC_KEYS`,再 `wrangler secret put RELAY_TICKET_PRIVATE_KEY` 換新私鑰;舊憑證(2 分鐘)都過期、中繼的快取(5 分鐘)更新後,再把舊公鑰從清單移除。
 
 設完把 `relay-ticket.pem` 備份到安全的地方後刪除本機檔案。更換金鑰後,舊憑證最多 2 分鐘內失效,中繼服務要同時換公鑰。
 
@@ -419,7 +422,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 
 `relay/` 是獨立的 Worker(`purrdr-relay`,stage 是 `purrdr-relay-stage`),有自己的 `wrangler.jsonc`、型別與測試;不連 D1、不存會員資料。測試與型別檢查已併進 `npm test`、`npm run typecheck`(也可單獨跑 `npm run test:relay`、`npm run typecheck:relay`;改了 `relay/wrangler.jsonc` 後 `npm run types:relay`)。
 
-- **連線**:`GET /`,`Upgrade: websocket`,`Authorization: Bearer <憑證>`(後台 #75 發的 2 分鐘憑證)。驗簽名(公鑰是 `RELAY_TICKET_PUBLIC_KEY`,與後台私鑰成對)、到期、發行者與對象、欄位格式;只在升級時檢查,撤銷不踢已連線的人。錯誤:非升級請求 426、憑證不對 401 `invalid_relay_ticket`、沒設好 503 `relay_unavailable`、app 裝置數已滿 409 `relay_device_limit`、額度用完 429 `relay_quota_exhausted`(帶 `Retry-After`,到下一個 UTC 0:00)。
+- **連線**:`GET /`,`Upgrade: websocket`,`Authorization: Bearer <憑證>`(後台 #75 發的 2 分鐘憑證)。驗簽名(依憑證標頭的 `kid`,從後台 `GET /v1/relay/jwks` 的公鑰清單選公鑰;清單快取 5 分鐘,遇到沒看過的 `kid` 且距上次抓取超過 30 秒才提前重抓,後台連不上時沿用最多 1 小時的舊快取,否則 503;`kid` 不認得或簽章不符一律 401)、到期、發行者與對象、欄位格式;只在升級時檢查,撤銷不踢已連線的人。錯誤:非升級請求 426、憑證不對 401 `invalid_relay_ticket`、沒設好 503 `relay_unavailable`、app 裝置數已滿 409 `relay_device_limit`、額度用完 429 `relay_quota_exhausted`(帶 `Retry-After`,到下一個 UTC 0:00)。
 - **房間**:每台主機一個 Durable Object(Hibernation、SQLite-backed,房間名稱是憑證裡的房間 id)。主機單連線,新的取代舊的(舊的以 `4000` 關閉);app 最多 3 個裝置,同一個裝置代號重連取代自己(舊的 `4000`)。
 - **資料格式**:資料一律是二進位訊息(文字訊息以 `1003` 關閉,協定 ping 例外)。app → 主機:中繼在前面接 16 位元組的連線 id;主機 → app:主機在前面接 16 位元組的連線 id,中繼拿掉前綴再轉給那一條。中繼不解讀內容,也不暫存;對方不在線就丟棄並回報。
 - **控制訊息**(文字 JSON):給 app `{"type":"peer","state":"up"|"down"}`(主機上線／離線,剛連上時先告知目前狀態);給主機 `{"type":"app","state":"up"|"down","id":"<連線 id,32 位 hex>"}`(剛連上時先收到目前所有 app);丟棄回報 `{"type":"dropped","reason":"host_offline"}`(給 app)與 `{"type":"dropped","reason":"app_offline","id":"…"}`(給主機)。主機被新連線取代時 app 不會收到 `down`。
@@ -428,7 +431,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 - **成本**:有 app 連線的房間每分鐘一次 alarm(每天約 1,440 次請求,Free 方案每日 100,000 次的額度要留意同時在線的房間數);只有主機連線、沒有訊息的房間不排 alarm。
 - **日誌**:只有聚合事件(`connect`／`reject`／`close` 的角色與關閉碼、`report` 的訊息數、`report_failed`／`report_dropped`),不記憑證、房間 id、匿名 id、裝置代號、連線 id、IP 與內容。
 - **中繼網址 `RELAY_URL`**(#87):後台 `wrangler.jsonc` 的 `vars`(production 與 `env.stage` 各一個;空字串 = 沒設)。目前值:production `wss://purrdr-relay.lean-lean.workers.dev`、stage `wss://purrdr-relay-stage.lean-lean.workers.dev`。格式 `wss://purrdr-relay.<子網域>.workers.dev`、stage 是 `wss://purrdr-relay-stage.<子網域>.workers.dev`(`<子網域>` 是 Cloudflare 帳號的 workers.dev 子網域,部署中繼服務時 `wrangler deploy` 會印出)。只收 `wss://` 加網域(可帶連接埠);帶路徑、query、fragment、帳密都視為不合規格,領憑證的回應就省略 `relayUrl`。網址是識別碼,可以進 repo;換網址只要改這個值並部署後台,app 不用發版。
-- **上線前要填的東西**(由使用者手動,不由 Agent 執行):`cd relay && npx wrangler secret put BACKEND_URL`(後台網址)、`npx wrangler secret put RELAY_REPORT_SECRET`(與後台同一把,見「中繼用量回報密鑰」),stage 加 `--env stage`;`npx wrangler deploy`(production 手動)。**stage 由 CI 自動部署**(`deploy-stage.yml` 在後台部署後接著部署 `purrdr-relay-stage`),但 stage 的兩個 secret 仍要先由使用者設好。`relay/wrangler.jsonc` 的 `RELAY_TICKET_PUBLIC_KEY` 是公鑰,更換後台簽章金鑰時要同步換。沒設 `BACKEND_URL` 或 `RELAY_REPORT_SECRET` 時不收連線(503),所以它們不列進 `secrets.required`。
+- **上線前要填的東西**(由使用者手動,不由 Agent 執行):`cd relay && npx wrangler secret put BACKEND_URL`(後台網址)、`npx wrangler secret put RELAY_REPORT_SECRET`(與後台同一把,見「中繼用量回報密鑰」),stage 加 `--env stage`;`npx wrangler deploy`(production 手動)。**stage 由 CI 自動部署**(`deploy-stage.yml` 在後台部署後接著部署 `purrdr-relay-stage`),但 stage 的兩個 secret 仍要先由使用者設好。中繼不再持有公鑰設定,更換後台簽章金鑰時不必動中繼(#96)。沒設 `BACKEND_URL` 或 `RELAY_REPORT_SECRET` 時不收連線(503),所以它們不列進 `secrets.required`。
 
 ### 版本查詢與可上傳的建置產物(#97、ADR-0021)
 
