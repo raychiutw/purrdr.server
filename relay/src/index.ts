@@ -1,6 +1,7 @@
 import { importSPKI, jwtVerify } from "jose";
 import { Room } from "./room";
 import { errorResponse, RelayError } from "./errors";
+import relayVersion from "../version.json";
 
 export { Room };
 
@@ -58,6 +59,12 @@ export async function verifyTicket(env: Env, request: Request): Promise<Verified
 export default {
   async fetch(request, env): Promise<Response> {
     try {
+      if (new URL(request.url).pathname === "/version") {
+        if (request.method !== "GET") {
+          throw new RelayError(405, "method_not_allowed", "Only GET is allowed.", { allow: "GET" });
+        }
+        return Response.json({ version: relayVersion.version }, { headers: { "cache-control": "no-store" } });
+      }
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         throw new RelayError(426, "upgrade_required", "This endpoint only accepts WebSocket connections.");
       }
