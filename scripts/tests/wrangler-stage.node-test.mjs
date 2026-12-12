@@ -38,3 +38,13 @@ test("stage 的資源名稱與 production 分開", () => {
   assert.notEqual(stage.queues.consumers[0].dead_letter_queue, config.queues.consumers[0].dead_letter_queue);
   assert.notEqual(stage.ratelimits[0].namespace_id, config.ratelimits[0].namespace_id);
 });
+
+// purrdr.ios ADR-0035:Beta 是另一顆 App(bundle id 加 .beta),連 stage;正式 App 連 production。
+// APPLE_CLIENT_ID 同時是 Sign in with Apple 的受眾與 APNs 的 topic,兩個環境各認自己那顆 App,不混用。
+test("production 認正式 App 的 bundle id", () => {
+  assert.equal(config.vars.APPLE_CLIENT_ID, "com.raychiu.purrdr");
+});
+
+test("stage 認 Purrdr Beta 的 bundle id", () => {
+  assert.equal(stage.vars.APPLE_CLIENT_ID, "com.raychiu.purrdr.beta");
+});
