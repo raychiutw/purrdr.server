@@ -1,5 +1,5 @@
 // Purrdr 中繼服務(purrdr.server#77、ADR-0018、ADR-0019):獨立的 Worker,不連 D1、不存會員資料。
-// 只驗後台簽的憑證,把主機與 app 之間端對端加密的密文轉送過去。上線由使用者手動 deploy,見 docs/backend.md「中繼服務」。
+// 只驗後台簽的憑證,把主機與 app 之間端對端加密的密文轉送過去。由 App 部署到會員自己的 Cloudflare 帳號(ADR-0021),不在 Purrdr 帳號部署,見 docs/backend.md「中繼服務」。
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "purrdr-relay",
@@ -8,26 +8,9 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": true },
-  "vars": {
-    // 驗憑證用的公鑰(SPKI PEM,ES256);對應的私鑰是後台的 RELAY_TICKET_PRIVATE_KEY,公鑰單獨拿到不能做任何事。
-    "RELAY_TICKET_PUBLIC_KEY": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIyKwRfDBBHApV7TKi6LvJv9Dqmvk\nZzvaPV7+QZv1/wDDzCWyJLHmD+rxyd7pnvUJMDDDp9dJrUX52yLYwmC0ew==\n-----END PUBLIC KEY-----"
-  },
   // Free 方案只能用 SQLite-backed 的 Durable Object。
   "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
-  // 以 `wrangler secret put` 設定(由使用者執行):BACKEND_URL(後台網址)、RELAY_REPORT_SECRET(用量回報密鑰,與後台同一把)。
-  // 沒設時中繼服務不收連線(503),所以不放進 secrets.required,免得缺值時整個部署失敗。
-  "env": {
-    "stage": {
-      "name": "purrdr-relay-stage",
-      "workers_dev": true,
-      "preview_urls": false,
-      "observability": { "enabled": true },
-      "vars": {
-        "RELAY_TICKET_PUBLIC_KEY": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIyKwRfDBBHApV7TKi6LvJv9Dqmvk\nZzvaPV7+QZv1/wDDzCWyJLHmD+rxyd7pnvUJMDDDp9dJrUX52yLYwmC0ew==\n-----END PUBLIC KEY-----"
-      },
-      "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
-      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
-    }
-  }
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+  // 驗憑證的公鑰不寫在這裡:中繼向 BACKEND_URL 的 /v1/relay/jwks 抓公鑰清單並快取(#96)。
+  // BACKEND_URL(後台網址)由部署端以 plain_text binding 帶入,沒設時中繼服務不收連線(503)。
 }

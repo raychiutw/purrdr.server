@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
@@ -8,14 +8,17 @@ export default defineConfig({
   plugins: [
     cloudflareTest(() => {
       const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const previousKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const publicJwk = (pair: typeof keys, kid: string) => JSON.stringify({ ...pair.publicKey.export({ format: "jwk" }), kid, alg: "ES256", use: "sig" });
       return {
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
           bindings: {
-            RELAY_TICKET_PUBLIC_KEY: keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+            TEST_RELAY_TICKET_PUBLIC_JWK: publicJwk(keys, "test-key-current"),
+            TEST_RELAY_TICKET_PREVIOUS_PRIVATE_KEY: previousKeys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+            TEST_RELAY_TICKET_PREVIOUS_PUBLIC_JWK: publicJwk(previousKeys, "test-key-previous"),
             TEST_RELAY_TICKET_PRIVATE_KEY: keys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
             BACKEND_URL: "https://backend.test",
-            RELAY_REPORT_SECRET: randomBytes(32).toString("base64url"),
           },
         },
       };

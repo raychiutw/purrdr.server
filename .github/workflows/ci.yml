@@ -41,3 +41,7 @@ jobs:
 
       - name: 測試
         run: npm test
+
+      # 中繼可上傳產物;壓縮後超過免費方案 3 MB 上限會失敗。
+      - name: 中繼建置產物(大小檢查)
+        run: npm run build:relay

@@ -25,8 +25,11 @@ function testKeys() {
   const googlePlay = generateKeyPairSync("rsa", { modulusLength: 2048 });
   // 中繼憑證簽章金鑰(ES256)的替身;測試用公鑰驗證,模擬中繼服務。
   const relayTicket = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  // 換金鑰期間仍要列在清單裡的前一把公鑰(只有公鑰,後台不再持有私鑰)。
+  const relayTicketPrevious = generateKeyPairSync("ec", { namedCurve: "P-256" });
   return {
     relayTicketPrivateKey: relayTicket.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    relayTicketPreviousPublicKeys: JSON.stringify([relayTicketPrevious.publicKey.export({ format: "pem", type: "spki" }).toString()]),
     relayTicketPublicJwk: JSON.stringify(relayTicket.publicKey.export({ format: "jwk" })),
     googlePlayPrivateKey: googlePlay.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
     googlePlayPublicJwk: JSON.stringify(googlePlay.publicKey.export({ format: "jwk" })),
@@ -77,7 +80,7 @@ export default defineConfig({
             APNS_PRIVATE_KEY: keys.apnsPrivateKey,
             TEST_APNS_PUBLIC_JWK: keys.apnsPublicJwk,
             RELAY_TICKET_PRIVATE_KEY: keys.relayTicketPrivateKey,
-            RELAY_REPORT_SECRET: randomBytes(32).toString("base64url"),
+            RELAY_TICKET_PREVIOUS_PUBLIC_KEYS: keys.relayTicketPreviousPublicKeys,
             TEST_RELAY_TICKET_PUBLIC_JWK: keys.relayTicketPublicJwk,
             APP_STORE_API_KEY_ID: "TESTAPI123",
             APP_STORE_API_ISSUER_ID: "11111111-2222-3333-4444-555555555555",

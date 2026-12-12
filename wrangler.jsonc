@@ -30,8 +30,6 @@
   "vars": {
     // 推播走佇列的開關(#52、#55):"true" 入佇列、由消費端送 APNs;"false" 直接送。測試環境固定 "false"(vitest.config.ts)。
     "PUSH_QUEUE_ENABLED": "true",
-    // 中繼服務網址(#87):領中繼憑證時以 relayUrl 回給 app 與主機服務。格式 wss://purrdr-relay.<子網域>.workers.dev(不帶路徑);空字串 = 還沒設定,回應省略 relayUrl。
-    "RELAY_URL": "wss://purrdr-relay.lean-lean.workers.dev",
     // Sign in with Apple 的 client_id:原生 app 就是 bundle id(ID token 的 aud)。
     "APPLE_CLIENT_ID": "com.raychiu.purrdr",
     // Apple Developer Team ID(與 Xcode 專案的 DEVELOPMENT_TEAM 相同)。
@@ -68,7 +66,6 @@
   //   ACCESS_TOKEN_SECRET  簽存取權杖(HS256)的隨機密鑰，至少 32 bytes
   //   APNS_PRIVATE_KEY     APNs 驗證金鑰 .p8 的 PEM 全文(PKCS#8)
   //   APPLE_TOKEN_ENCRYPTION_KEY  加密 Sign in with Apple refresh token 的 AES-GCM 金鑰(base64 的 32 bytes)
-  //   (選用)RELAY_REPORT_SECRET  中繼服務回報用量的共享密鑰(Bearer,至少 32 bytes);沒設時回報入口回 503;型別宣告在 src/env.d.ts,設定步驟見 docs/backend.md「中繼用量回報密鑰」
   //   (選用)RELAY_TICKET_PRIVATE_KEY  簽中繼憑證(ES256)的私鑰 PEM(PKCS#8);沒設時發中繼憑證回 503;型別宣告在 src/env.d.ts,設定步驟見 docs/backend.md「中繼憑證簽章金鑰」
   //   (選用)APP_STORE_API_KEY    沒設時 App Store Server API 查證回 502;型別宣告在 src/env.d.ts。App Store Server API 的 In-App Purchase 金鑰 .p8 的 PEM 全文(PKCS#8)
   //   (選用)GOOGLE_PLAY_SERVICE_ACCOUNT_KEY  Android 上線前可不設;型別宣告在 src/env.d.ts。Google Play Developer API 服務帳戶金鑰:下載的 JSON 金鑰檔全文(或只放 private_key 的 PEM)
@@ -101,7 +98,6 @@
       // 識別碼多半與 production 相同(beta app 是同一個 bundle id,走 production APNs);只有 APPLE_KEY_ID、APNS_KEY_ID 是 stage 自己的金鑰「Purrdr Stage Key」(同一把同時給 Sign in with Apple 與 APNs)。
       "vars": {
         "PUSH_QUEUE_ENABLED": "true",
-        "RELAY_URL": "wss://purrdr-relay-stage.lean-lean.workers.dev",
         "APPLE_CLIENT_ID": "com.raychiu.purrdr",
         "APPLE_TEAM_ID": "8Z6WVFJ574",
         "APPLE_KEY_ID": "LSSR4KKRU9",

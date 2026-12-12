@@ -20,8 +20,8 @@ import { registerPairing, revokePairing, sendPush } from "./push";
 import { consumePushBatch } from "./push-consumer";
 import { listKinds } from "./push-kinds";
 import { listDevices, listPairings, renameDevice, revokeDevice, updatePairing } from "./push-devices";
-import { issueAppTicket, issueHostTicket, registerRelayPairing, revokeRelayPairing } from "./relay-ticket";
-import { receiveUsageReport } from "./relay-usage";
+import { deleteRelayBinding, putRelayBinding, relayBindingView, reportRelayToken } from "./relay-binding";
+import { issueAppTicket, issueHostTicket, relayJwks, registerRelayPairing, revokeRelayPairing } from "./relay-ticket";
 import { handleGooglePlayNotification, submitGooglePlayPurchase } from "./google-play";
 import { handleAppStoreNotification, submitAppStoreTransaction, subscriptionView, transferSubscription } from "./subscriptions";
 import {
@@ -62,8 +62,7 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /// App Store 通知來自 Apple 的伺服器、Google Play 通知來自 Pub/Sub(IP 共用且被擋會延後訂閱狀態),而且都要驗簽章或 OIDC token，不限流。
-/// 中繼服務的用量回報(#76)每個房間每分鐘一份、來自 Cloudflare 的共用出口,由共享密鑰把關,同樣不限流。
-const RATE_LIMIT_EXEMPT = new Set(["POST /v1/app-store/notifications", "POST /v1/google-play/notifications", "POST /v1/relay/usage-report"]);
+const RATE_LIMIT_EXEMPT = new Set(["POST /v1/app-store/notifications", "POST /v1/google-play/notifications"]);
 const RATE_LIMIT_PERIOD_SECONDS = 60;
 
 /// 每個 IP 60 秒最多 60 次(#2)。沒有 `CF-Connecting-IP` 只會是本機(Cloudflare 一律會帶),不限流。
@@ -178,10 +177,22 @@ async function route(request: Request, env: Env): Promise<Response> {
     case "POST /v1/members/me/relay-pairings":
       await registerRelayPairing(env, await authenticate(env, request), request);
       return json({ registered: true }, 201);
+    case "GET /v1/members/me/relay-binding":
+      return json({ binding: await relayBindingView(env, await authenticate(env, request)) });
+    case "PUT /v1/members/me/relay-binding":
+      return json({ binding: await putRelayBinding(env, await authenticate(env, request), request) });
+    case "DELETE /v1/members/me/relay-binding":
+      await deleteRelayBinding(env, await authenticate(env, request));
+      return new Response(null, { status: 204 });
+    case "POST /v1/members/me/relay-binding/tokens":
+      return json({ binding: await reportRelayToken(env, await authenticate(env, request), request) });
     case "POST /v1/members/me/relay-tickets":
       return json(await issueAppTicket(env, await authenticate(env, request), request));
-    case "POST /v1/relay/usage-report":
-      return json(await receiveUsageReport(env, request));
+    case "GET /v1/relay/jwks": {
+      const response = json(await relayJwks(env));
+      response.headers.set("cache-control", "public, max-age=300");
+      return response;
+    }
     case "POST /v1/relay/host-ticket":
       return json(await issueHostTicket(env, request));
     case "GET /v1/members/me/push-pairings":

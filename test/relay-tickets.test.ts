@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
-import { decodeJwt, importJWK, jwtVerify, SignJWT } from "jose";
+import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, signInWithApple } from "./fakes";
 
 /// 中繼配對與發憑證(purrdr.server#75、ADR-0019):app 與主機服務向後台領 2 分鐘的簽名憑證。
-/// 全部從 HTTP 入口驗證;憑證用測試公鑰獨立驗證(模擬中繼服務);開通與用量直接寫 D1(比照 push-daily-limit.test.ts)。
+/// 全部從 HTTP 入口驗證;憑證用測試公鑰獨立驗證(模擬中繼服務);資料直接寫 D1。
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -12,16 +12,20 @@ afterEach(() => {
 
 const DEVICE = "device-aaaa-1111";
 
+/// 沒綁定 Cloudflare 帳號不發憑證(ADR-0021),所以測試的會員先直接寫入綁定。
+async function bindCloudflare(memberId: string) {
+  await env.DB.prepare(
+    "INSERT INTO relay_bindings (member_id, cf_account_id, relay_url, relay_version, updated_device_id, updated_at) VALUES (?, ?, ?, '1.0.0', ?, ?)",
+  )
+    .bind(memberId, "a".repeat(32), "wss://purrdr-relay.test.workers.dev", DEVICE, Date.now())
+    .run();
+}
+
 async function member(subject = "apple-user-1") {
   const signIn = await signInWithApple(subject);
   const id = signIn.body.member.id as string;
+  await bindCloudflare(id);
   return { accessToken: signIn.body.accessToken as string, id };
-}
-
-async function enabledMember(subject = "apple-user-1") {
-  const me = await member(subject);
-  await env.DB.prepare("UPDATE members SET relay_mode = 1 WHERE id = ?").bind(me.id).run();
-  return me;
 }
 
 function newKey(): string {
@@ -39,7 +43,7 @@ async function register(accessToken: string, key: string, extra: Record<string, 
   return api("POST", "/v1/members/me/relay-pairings", { accessToken, body: { keyHash: await hashOf(key), ...extra } });
 }
 
-/// 開通的會員註冊一組中繼配對,回金鑰與雜湊。
+/// 會員註冊一組中繼配對,回金鑰與雜湊。
 async function pairing(me: { accessToken: string }, extra: Record<string, unknown> = {}) {
   const key = newKey();
   const response = await register(me.accessToken, key, extra);
@@ -80,8 +84,8 @@ async function anonIdOf(memberId: string): Promise<string> {
 }
 
 describe("中繼配對的建立與撤銷", () => {
-  it("開通的會員註冊配對:只存雜湊與隨機房間 id,不存金鑰", async () => {
-    const me = await enabledMember();
+  it("會員註冊配對:只存雜湊與隨機房間 id,不存金鑰", async () => {
+    const me = await member();
     const key = newKey();
 
     const response = await register(me.accessToken, key, { name: "我的 Mac" });
@@ -94,17 +98,16 @@ describe("中繼配對的建立與撤銷", () => {
     expect(JSON.stringify(row)).not.toContain(key);
   });
 
-  it("未開通的會員不能註冊配對(relay_not_enabled)", async () => {
+  it("不需要營運者開通:一般會員也能註冊配對並領憑證(#98)", async () => {
     const me = await member();
 
     const response = await register(me.accessToken, newKey());
 
-    expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe("relay_not_enabled");
+    expect(response.status).toBe(201);
   });
 
   it("keyHash 不是 64 位小寫 hex 回 400;沒有存取權杖回 401", async () => {
-    const me = await enabledMember();
+    const me = await member();
 
     const bad = await api("POST", "/v1/members/me/relay-pairings", { accessToken: me.accessToken, body: { keyHash: "xyz" } });
     const anonymous = await api("POST", "/v1/members/me/relay-pairings", { body: { keyHash: await hashOf(newKey()) } });
@@ -114,8 +117,8 @@ describe("中繼配對的建立與撤銷", () => {
   });
 
   it("別的會員已用的金鑰回 409 relay_pairing_in_use", async () => {
-    const owner = await enabledMember("apple-owner");
-    const other = await enabledMember("apple-other");
+    const owner = await member("apple-owner");
+    const other = await member("apple-other");
     const key = newKey();
     await register(owner.accessToken, key);
 
@@ -126,7 +129,7 @@ describe("中繼配對的建立與撤銷", () => {
   });
 
   it("同一會員重複註冊:房間 id 不變,名稱更新", async () => {
-    const me = await enabledMember();
+    const me = await member();
     const key = newKey();
     await register(me.accessToken, key, { name: "舊名稱" });
     const before = await roomOf(await hashOf(key));
@@ -140,7 +143,7 @@ describe("中繼配對的建立與撤銷", () => {
   });
 
   it("撤銷:204 且冪等;撤銷後主機與 app 都領不到憑證(relay_pairing_invalid)", async () => {
-    const me = await enabledMember();
+    const me = await member();
     await insertDevice(me.id);
     const { key, keyHash } = await pairing(me);
 
@@ -158,8 +161,8 @@ describe("中繼配對的建立與撤銷", () => {
   });
 
   it("別的會員撤銷不了我的配對(也回 204,但配對仍可用)", async () => {
-    const me = await enabledMember("apple-me");
-    const stranger = await enabledMember("apple-stranger");
+    const me = await member("apple-me");
+    const stranger = await member("apple-stranger");
     const { key, keyHash } = await pairing(me);
 
     const response = await api("DELETE", `/v1/members/me/relay-pairings/${keyHash}`, { accessToken: stranger.accessToken });
@@ -169,7 +172,7 @@ describe("中繼配對的建立與撤銷", () => {
   });
 
   it("撤銷過的金鑰不能再註冊回來(relay_pairing_revoked),要換新金鑰", async () => {
-    const me = await enabledMember();
+    const me = await member();
     const { key, keyHash } = await pairing(me);
     await api("DELETE", `/v1/members/me/relay-pairings/${keyHash}`, { accessToken: me.accessToken });
 
@@ -182,7 +185,7 @@ describe("中繼配對的建立與撤銷", () => {
 
 describe("主機服務領憑證", () => {
   it("成功:憑證可用公鑰驗證,只含匿名 id、房間 id、角色與到期(2 分鐘),不含會員 id 或 email", async () => {
-    const me = await enabledMember();
+    const me = await member();
     const { key, keyHash } = await pairing(me);
     const now = Date.UTC(2026, 11, 6, 13, 0, 0);
     vi.spyOn(Date, "now").mockReturnValue(now);
@@ -211,53 +214,8 @@ describe("主機服務領憑證", () => {
     expect(malformed.status).toBe(400);
   });
 
-  it("會員被關閉開通後回 403 relay_not_enabled", async () => {
-    const me = await enabledMember();
-    const { key } = await pairing(me);
-    await env.DB.prepare("UPDATE members SET relay_mode = 0 WHERE id = ?").bind(me.id).run();
-
-    const response = await hostTicket(key);
-
-    expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe("relay_not_enabled");
-  });
-
-  it("今日用量達上限回 429 relay_quota_exhausted 並帶 Retry-After;差一則仍放行", async () => {
-    const me = await enabledMember();
-    const { key } = await pairing(me);
-    await env.DB.prepare("UPDATE members SET daily_relay_limit = 50 WHERE id = ?").bind(me.id).run();
-    const now = Date.UTC(2026, 11, 6, 23, 0, 0);
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    await env.DB.prepare("INSERT INTO relay_daily_usage (member_id, day, used) VALUES (?, '2026-12-06', 49)").bind(me.id).run();
-
-    expect((await hostTicket(key)).status).toBe(200);
-
-    await env.DB.prepare("UPDATE relay_daily_usage SET used = 50").run();
-    const exhausted = await hostTicket(key);
-
-    expect(exhausted.status).toBe(429);
-    expect(exhausted.body.error.code).toBe("relay_quota_exhausted");
-    expect(exhausted.headers.get("retry-after")).toBe("3600");
-  });
-
-  it("每日上限為 0 立刻停用;昨天的用量不算今天", async () => {
-    const me = await enabledMember();
-    const { key } = await pairing(me);
-    const now = Date.UTC(2026, 11, 6, 1, 0, 0);
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    await env.DB.prepare("INSERT INTO relay_daily_usage (member_id, day, used) VALUES (?, '2026-12-05', 999999)").bind(me.id).run();
-
-    expect((await hostTicket(key)).status).toBe(200);
-
-    await env.DB.prepare("UPDATE members SET daily_relay_limit = 0 WHERE id = ?").bind(me.id).run();
-    const stopped = await hostTicket(key);
-
-    expect(stopped.status).toBe(429);
-    expect(stopped.body.error.code).toBe("relay_quota_exhausted");
-  });
-
   it("沒設簽章金鑰時回 503 relay_unavailable(不是 500)", async () => {
-    const me = await enabledMember();
+    const me = await member();
     const { key } = await pairing(me);
     const original = env.RELAY_TICKET_PRIVATE_KEY;
     env.RELAY_TICKET_PRIVATE_KEY = undefined;
@@ -275,7 +233,7 @@ describe("主機服務領憑證", () => {
 
 describe("app 領憑證", () => {
   it("成功:角色 app,帶裝置代號;同裝置同房間代號固定,換房間或換裝置就不同,代號不含裝置 id", async () => {
-    const me = await enabledMember();
+    const me = await member();
     await insertDevice(me.id, DEVICE);
     await insertDevice(me.id, "device-bbbb-2222");
     const first = await pairing(me);
@@ -301,8 +259,8 @@ describe("app 領憑證", () => {
   });
 
   it("別人的或不存在的配對回 404 relay_pairing_invalid", async () => {
-    const owner = await enabledMember("apple-owner");
-    const stranger = await enabledMember("apple-stranger");
+    const owner = await member("apple-owner");
+    const stranger = await member("apple-stranger");
     await insertDevice(stranger.id);
     const { keyHash } = await pairing(owner);
 
@@ -315,7 +273,7 @@ describe("app 領憑證", () => {
   });
 
   it("deviceId 沒帶或格式不對回 400;不是自己的、已撤銷的或不存在的裝置回 404 device_not_found", async () => {
-    const me = await enabledMember("apple-me");
+    const me = await member("apple-me");
     const stranger = await member("apple-stranger");
     await insertDevice(stranger.id, "device-stranger");
     await insertDevice(me.id, "device-revoked", Date.now());
@@ -336,97 +294,11 @@ describe("app 領憑證", () => {
     expect(response.status).toBe(401);
   });
 
-  it("未開通回 403 relay_not_enabled;額度用完回 429 relay_quota_exhausted", async () => {
-    const me = await enabledMember();
-    await insertDevice(me.id);
-    const { keyHash } = await pairing(me);
-
-    await env.DB.prepare("UPDATE members SET daily_relay_limit = 0 WHERE id = ?").bind(me.id).run();
-    const exhausted = await appTicket(me.accessToken, keyHash);
-    await env.DB.prepare("UPDATE members SET relay_mode = 0 WHERE id = ?").bind(me.id).run();
-    const disabled = await appTicket(me.accessToken, keyHash);
-
-    expect(exhausted.status).toBe(429);
-    expect(exhausted.body.error.code).toBe("relay_quota_exhausted");
-    expect(disabled.status).toBe(403);
-    expect(disabled.body.error.code).toBe("relay_not_enabled");
-  });
-});
-
-describe("裝置數上限(每台主機最多 3 支)", () => {
-  async function setup() {
-    const me = await enabledMember();
-    await insertDevice(me.id, DEVICE);
-    const { keyHash } = await pairing(me);
-    return { me, keyHash, room: await roomOf(keyHash) };
-  }
-
-  async function report(room: string, codes: string[], reportedAt = Date.now()) {
-    for (const code of codes) {
-      await env.DB.prepare("INSERT INTO relay_room_devices (room_id, device_code, reported_at) VALUES (?, ?, ?)").bind(room, code, reportedAt).run();
-    }
-  }
-
-  async function ownCode(me: { accessToken: string }, keyHash: string): Promise<string> {
-    return decodeJwt((await appTicket(me.accessToken, keyHash)).body.ticket).dev as string;
-  }
-
-  it("已有 3 支其他裝置在連線:回 409 relay_device_limit", async () => {
-    const { me, keyHash, room } = await setup();
-    await report(room, ["c1", "c2", "c3"]);
-
-    const response = await appTicket(me.accessToken, keyHash);
-
-    expect(response.status).toBe(409);
-    expect(response.body.error.code).toBe("relay_device_limit");
-  });
-
-  it("只有 2 支其他裝置在連線:放行", async () => {
-    const { me, keyHash, room } = await setup();
-    await report(room, ["c1", "c2"]);
-
-    expect((await appTicket(me.accessToken, keyHash)).status).toBe(200);
-  });
-
-  it("3 支裡有自己(重連取代自己上一條):放行,不佔新名額", async () => {
-    const { me, keyHash, room } = await setup();
-    const mine = await ownCode(me, keyHash);
-    await report(room, [mine, "c2", "c3"]);
-
-    expect((await appTicket(me.accessToken, keyHash)).status).toBe(200);
-  });
-
-  it("中繼服務停止回報太久(超過 3 分鐘)的紀錄不算", async () => {
-    const { me, keyHash, room } = await setup();
-    const now = Date.UTC(2026, 11, 6, 13, 0, 0);
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    await report(room, ["c1", "c2", "c3"], now - 3 * 60_000 - 1);
-
-    expect((await appTicket(me.accessToken, keyHash)).status).toBe(200);
-  });
-
-  it("別的房間的裝置不算", async () => {
-    const { me, keyHash } = await setup();
-    const other = await pairing(me);
-    await report(await roomOf(other.keyHash), ["c1", "c2", "c3"]);
-
-    expect((await appTicket(me.accessToken, keyHash)).status).toBe(200);
-  });
-
-  it("主機服務領憑證不受裝置數上限影響", async () => {
-    const { me, room } = await setup();
-    const key = newKey();
-    await register(me.accessToken, key);
-    await report(await roomOf(await hashOf(key)), ["c1", "c2", "c3"]);
-    void room;
-
-    expect((await hostTicket(key)).status).toBe(200);
-  });
 });
 
 describe("憑證驗證(中繼服務視角)", () => {
   async function issued() {
-    const me = await enabledMember();
+    const me = await member();
     const { key } = await pairing(me);
     const now = Date.UTC(2026, 11, 6, 13, 0, 0);
     vi.spyOn(Date, "now").mockReturnValue(now);
@@ -466,17 +338,6 @@ describe("憑證驗證(中繼服務視角)", () => {
 });
 
 describe("相關行為", () => {
-  it("會員快照的 relayUsage.used 讀今日用量", async () => {
-    const me = await enabledMember();
-    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 6, 13, 0, 0));
-    await env.DB.prepare("INSERT INTO relay_daily_usage (member_id, day, used) VALUES (?, '2026-12-06', 1234)").bind(me.id).run();
-    await env.DB.prepare("INSERT INTO relay_daily_usage (member_id, day, used) VALUES (?, '2026-12-05', 9999)").bind(me.id).run();
-
-    const response = await api("GET", "/v1/members/me", { accessToken: me.accessToken });
-
-    expect(response.body.member.relayUsage.used).toBe(1234);
-  });
-
   it("發憑證套用現有的 IP 限流", { timeout: 20000 }, async () => {
     const [a, b, c] = crypto.getRandomValues(new Uint8Array(3));
     const ip = `10.${a}.${b}.${c}`;
@@ -488,5 +349,55 @@ describe("相關行為", () => {
 
     expect(statuses.slice(0, 60).every((status) => status === 401)).toBe(true);
     expect(statuses).toContain(429);
+  });
+});
+
+describe("公鑰清單(JWKS)與憑證的 kid(purrdr.server#96)", () => {
+  type PublicJwk = { kty: string; crv: string; x: string; y: string; kid: string; alg: string; use: string; d?: string };
+
+  async function jwks() {
+    return api("GET", "/v1/relay/jwks");
+  }
+
+  it("不用登入就能取得清單,同時列出目前與前一把金鑰,且不含私鑰", async () => {
+    const response = await jwks();
+
+    expect(response.status).toBe(200);
+    const keys = response.body.keys as PublicJwk[];
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys.map((key) => key.kid)).size).toBe(2);
+    for (const key of keys) {
+      expect(key).toMatchObject({ kty: "EC", crv: "P-256", alg: "ES256", use: "sig" });
+      expect(key.d).toBeUndefined();
+    }
+    expect(response.headers.get("cache-control")).toContain("max-age");
+  });
+
+  it("發出的憑證帶 kid,且能用清單中對應 kid 的公鑰驗證", async () => {
+    const me = await member();
+    const { key } = await pairing(me);
+
+    const issued = await hostTicket(key);
+    const header = decodeProtectedHeader(issued.body.ticket);
+    const keys = (await jwks()).body.keys as PublicJwk[];
+    const matching = keys.find((candidate) => candidate.kid === header.kid);
+
+    expect(header.alg).toBe("ES256");
+    expect(matching).toBeDefined();
+    const publicKey = await importJWK(matching!, "ES256");
+    await jwtVerify(issued.body.ticket, publicKey, { issuer: "purrdr-backend", audience: "purrdr-relay", algorithms: ["ES256"] });
+  });
+
+  it("沒設簽章金鑰時清單回 503 relay_unavailable", async () => {
+    const original = env.RELAY_TICKET_PRIVATE_KEY;
+    env.RELAY_TICKET_PRIVATE_KEY = undefined;
+    try {
+      const response = await jwks();
+
+      expect(response.status).toBe(503);
+      expect(response.body.error.code).toBe("relay_unavailable");
+    } finally {
+      env.RELAY_TICKET_PRIVATE_KEY = original;
+    }
   });
 });
