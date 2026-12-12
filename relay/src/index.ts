@@ -72,13 +72,13 @@ export default {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         throw new RelayError(426, "upgrade_required", "This endpoint only accepts WebSocket connections.");
       }
-      if (!env.BACKEND_URL || !env.RELAY_REPORT_SECRET) {
+      if (!env.BACKEND_URL) {
         throw new RelayError(503, "relay_unavailable", "The relay service isn't available right now.");
       }
       const ticket = await verifyTicket(env, request);
       // 轉給房間的只有驗過的欄位,不帶原請求的其他 header(尤其不能讓外部自己塞 x-relay-*)。
       const forwarded = new Request("https://room.internal/connect", {
-        headers: { upgrade: "websocket", "x-relay-role": ticket.role, "x-relay-room": ticket.room, "x-relay-sub": ticket.sub, ...(ticket.dev ? { "x-relay-dev": ticket.dev } : {}) },
+        headers: { upgrade: "websocket", "x-relay-role": ticket.role, ...(ticket.dev ? { "x-relay-dev": ticket.dev } : {}) },
       });
       return await env.ROOM.get(env.ROOM.idFromName(ticket.room)).fetch(forwarded);
     } catch (error) {

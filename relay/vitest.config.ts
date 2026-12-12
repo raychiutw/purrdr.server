@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
@@ -19,7 +19,6 @@ export default defineConfig({
             TEST_RELAY_TICKET_PREVIOUS_PUBLIC_JWK: publicJwk(previousKeys, "test-key-previous"),
             TEST_RELAY_TICKET_PRIVATE_KEY: keys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
             BACKEND_URL: "https://backend.test",
-            RELAY_REPORT_SECRET: randomBytes(32).toString("base64url"),
           },
         },
       };

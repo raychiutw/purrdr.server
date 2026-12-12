@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { SignJWT, importPKCS8 } from "jose";
 import { expect, vi } from "vitest";
 
-/// 中繼服務測試的共用工具:假扮後台簽憑證、從 HTTP 入口開 WebSocket、假的後台用量回報端點。
+/// 中繼服務測試的共用工具:假扮後台簽憑證、從 HTTP 入口開 WebSocket、假的後台公鑰清單端點。
 
 export const ROOM = "1".repeat(32);
 export const OTHER_ROOM = "2".repeat(32);
@@ -172,13 +172,8 @@ export function split(frame: Frame): { id: string; payload: number[] } {
   return { id: toHex(view.slice(0, 16)), payload: [...view.slice(16)] };
 }
 
-export type ReportBody = { reportId: string; room: string; sub: string; messages: number; devices: string[] };
-
-/// 假的後台:提供公鑰清單、記下用量回報,回應內容由測試決定。
+/// 假的後台:提供公鑰清單,回應內容由測試決定。
 export class FakeBackend {
-  calls: { body: ReportBody; authorization: string | null }[] = [];
-  status = 200;
-  remaining = 100_000;
   /// 公鑰清單端點的回應;預設只有目前金鑰。
   jwksKeys: unknown[] = [];
   jwksStatus = 200;
@@ -186,9 +181,6 @@ export class FakeBackend {
   private spy: ReturnType<typeof vi.spyOn> | undefined;
 
   install() {
-    this.calls = [];
-    this.status = 200;
-    this.remaining = 100_000;
     this.jwksKeys = [JSON.parse(env.TEST_RELAY_TICKET_PUBLIC_JWK)];
     this.jwksStatus = 200;
     this.jwksCalls = 0;
@@ -198,13 +190,6 @@ export class FakeBackend {
       if (request.url === "https://backend.test/v1/relay/jwks" && request.method === "GET") {
         this.jwksCalls += 1;
         return this.jwksStatus === 200 ? Response.json({ keys: this.jwksKeys }) : new Response("{}", { status: this.jwksStatus });
-      }
-      if (request.url === "https://backend.test/v1/relay/usage-report" && request.method === "POST") {
-        this.calls.push({ body: (await request.json()) as ReportBody, authorization: request.headers.get("authorization") });
-        if (this.status !== 200) {
-          return new Response("{}", { status: this.status });
-        }
-        return Response.json({ accepted: true, duplicate: false, remaining: this.remaining });
       }
       return original(input, init);
     });
@@ -219,7 +204,7 @@ export function roomStub(room = ROOM) {
   return env.ROOM.get(env.ROOM.idFromName(room));
 }
 
-/// 所有中繼測試共用的假後台(公鑰清單與用量回報),由 setup.ts 每個測試前安裝、之後移除。
+/// 所有中繼測試共用的假後台(公鑰清單),由 setup.ts 每個測試前安裝、之後移除。
 export const backend = new FakeBackend();
 
 const CLOCK_BASE = Date.now();

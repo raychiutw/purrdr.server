@@ -80,7 +80,6 @@ export default defineConfig({
             APNS_PRIVATE_KEY: keys.apnsPrivateKey,
             TEST_APNS_PUBLIC_JWK: keys.apnsPublicJwk,
             RELAY_TICKET_PRIVATE_KEY: keys.relayTicketPrivateKey,
-            RELAY_REPORT_SECRET: randomBytes(32).toString("base64url"),
             RELAY_TICKET_PREVIOUS_PUBLIC_KEYS: keys.relayTicketPreviousPublicKeys,
             TEST_RELAY_TICKET_PUBLIC_JWK: keys.relayTicketPublicJwk,
             APP_STORE_API_KEY_ID: "TESTAPI123",

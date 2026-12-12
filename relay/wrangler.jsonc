@@ -12,8 +12,7 @@
   "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
   // 驗憑證的公鑰不寫在這裡:中繼向 BACKEND_URL 的 /v1/relay/jwks 抓公鑰清單並快取(#96)。
-  // 以 `wrangler secret put` 設定(由使用者執行):BACKEND_URL(後台網址)、RELAY_REPORT_SECRET(用量回報密鑰,與後台同一把)。
-  // 沒設時中繼服務不收連線(503),所以不放進 secrets.required,免得缺值時整個部署失敗。
+  // BACKEND_URL(後台網址)由部署端以 plain_text binding 帶入,沒設時中繼服務不收連線(503)。
   "env": {
     "stage": {
       "name": "purrdr-relay-stage",

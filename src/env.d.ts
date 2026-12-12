@@ -9,6 +9,4 @@ interface Env {
   RELAY_TICKET_PRIVATE_KEY?: string;
   /** 換簽章金鑰期間仍要列在公鑰清單的舊公鑰:SPKI PEM 字串的 JSON 陣列。新舊憑證都過期後移除。 */
   RELAY_TICKET_PREVIOUS_PUBLIC_KEYS?: string;
-  /** 中繼服務回報用量時帶的共享密鑰(Bearer),至少 32 bytes 隨機值。沒設定時回報入口回 503 relay_unavailable。 */
-  RELAY_REPORT_SECRET?: string;
 }
