@@ -30,17 +30,42 @@ describe("資料表", () => {
     expect(await tableExists(table)).toBe(false);
   });
 
-  it("members 沒有 relay_mode、daily_relay_limit,仍有簽憑證用的 relay_anon_id", async () => {
+  it("members 沒有任何中繼欄位", async () => {
     const columns = await columnsOf("members");
 
-    expect(columns).not.toContain("relay_mode");
-    expect(columns).not.toContain("daily_relay_limit");
-    expect(columns).toContain("relay_anon_id");
+    for (const column of ["relay_mode", "daily_relay_limit", "relay_anon_id"]) {
+      expect(columns).not.toContain(column);
+    }
   });
 
-  it("配對、綁定與權杖清單仍在", async () => {
-    for (const table of ["relay_pairings", "relay_bindings", "relay_tokens"]) {
-      expect(await tableExists(table)).toBe(true);
-    }
+  it.each(["relay_pairings", "relay_bindings", "relay_tokens"])("中繼資料表 %s 已刪除", async (table) => {
+    expect(await tableExists(table)).toBe(false);
+  });
+});
+
+describe("中繼 API(#107)", () => {
+  it.each([
+    ["POST", "/v1/members/me/relay-pairings"],
+    ["DELETE", "/v1/members/me/relay-pairings/abc"],
+    ["GET", "/v1/members/me/relay-binding"],
+    ["PUT", "/v1/members/me/relay-binding"],
+    ["DELETE", "/v1/members/me/relay-binding"],
+    ["POST", "/v1/members/me/relay-binding/tokens"],
+    ["POST", "/v1/members/me/relay-tickets"],
+    ["GET", "/v1/relay/jwks"],
+    ["POST", "/v1/relay/host-ticket"],
+  ])("%s %s 回 404", async (method, path) => {
+    const signIn = await signInWithApple("apple-user-1");
+    const response = await api(method, path, { accessToken: signIn.body.accessToken, body: method === "GET" || method === "DELETE" ? undefined : {} });
+
+    expect(response.status).toBe(404);
+  });
+
+  it("登入新會員與刪除帳號仍正常", async () => {
+    const signIn = await signInWithApple("apple-user-1");
+    expect(signIn.status).toBe(200);
+
+    const deleted = await api("DELETE", "/v1/members/me", { accessToken: signIn.body.accessToken });
+    expect(deleted.status).toBe(204);
   });
 });

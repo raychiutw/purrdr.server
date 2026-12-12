@@ -20,8 +20,6 @@ import { registerPairing, revokePairing, sendPush } from "./push";
 import { consumePushBatch } from "./push-consumer";
 import { listKinds } from "./push-kinds";
 import { listDevices, listPairings, renameDevice, revokeDevice, updatePairing } from "./push-devices";
-import { deleteRelayBinding, putRelayBinding, relayBindingView, reportRelayToken } from "./relay-binding";
-import { issueAppTicket, issueHostTicket, relayJwks, registerRelayPairing, revokeRelayPairing } from "./relay-ticket";
 import { handleGooglePlayNotification, submitGooglePlayPurchase } from "./google-play";
 import { handleAppStoreNotification, submitAppStoreTransaction, subscriptionView, transferSubscription } from "./subscriptions";
 import {
@@ -100,11 +98,6 @@ async function route(request: Request, env: Env): Promise<Response> {
     const memberId = await authenticate(env, request);
     return json({ pairing: await updatePairing(env, memberId, decodeSegment(pairingPath[2]!), request) });
   }
-  const relayPairingPath = /^DELETE \/v1\/members\/me\/relay-pairings\/([^/]+)$/.exec(key);
-  if (relayPairingPath !== null) {
-    await revokeRelayPairing(env, await authenticate(env, request), decodeSegment(relayPairingPath[1]!));
-    return new Response(null, { status: 204 });
-  }
   const devicePath = /^(DELETE|PATCH) \/v1\/members\/me\/push-devices\/([^/]+)$/.exec(key);
   if (devicePath?.[1] === "DELETE") {
     await revokeDevice(env, await authenticate(env, request), decodeSegment(devicePath[2]!));
@@ -174,27 +167,6 @@ async function route(request: Request, env: Env): Promise<Response> {
     case "POST /v1/members/me/push-pairings":
       await registerPairing(env, await authenticate(env, request), request);
       return json({ registered: true }, 201);
-    case "POST /v1/members/me/relay-pairings":
-      await registerRelayPairing(env, await authenticate(env, request), request);
-      return json({ registered: true }, 201);
-    case "GET /v1/members/me/relay-binding":
-      return json({ binding: await relayBindingView(env, await authenticate(env, request)) });
-    case "PUT /v1/members/me/relay-binding":
-      return json({ binding: await putRelayBinding(env, await authenticate(env, request), request) });
-    case "DELETE /v1/members/me/relay-binding":
-      await deleteRelayBinding(env, await authenticate(env, request));
-      return new Response(null, { status: 204 });
-    case "POST /v1/members/me/relay-binding/tokens":
-      return json({ binding: await reportRelayToken(env, await authenticate(env, request), request) });
-    case "POST /v1/members/me/relay-tickets":
-      return json(await issueAppTicket(env, await authenticate(env, request), request));
-    case "GET /v1/relay/jwks": {
-      const response = json(await relayJwks(env));
-      response.headers.set("cache-control", "public, max-age=300");
-      return response;
-    }
-    case "POST /v1/relay/host-ticket":
-      return json(await issueHostTicket(env, request));
     case "GET /v1/members/me/push-pairings":
       return json({ pairings: await listPairings(env, await authenticate(env, request), url.searchParams.get("deviceId")) });
     case "GET /v1/members/me/push-devices": {
