@@ -3,7 +3,8 @@ import { MAX_HOST_NAME_LENGTH, readLabel } from "./host-label";
 import { ApiError, readJson, requireString } from "./http";
 import { pairingKeyHash } from "./pairing";
 import { DEVICE_REPORT_FRESH_MS, newRelayAnonId, RELAY_DEVICE_LIMIT } from "./relay";
-import { memberRelayUrl } from "./relay-binding";
+import { memberRelayTarget } from "./relay-binding";
+import { minimumRelayVersion } from "./relay-version";
 import { parseDeviceId } from "./tokens";
 
 /// 中繼配對與發憑證(#75、ADR-0019)。
@@ -16,7 +17,8 @@ const AUDIENCE = "purrdr-relay";
 const HEX_64 = /^[0-9a-f]{64}$/;
 
 /// `relayUrl` 是會員綁定的中繼網址(#98),沒綁定時省略(主機呈現「還沒開通」),所以是選用欄位。
-export type RelayTicket = { ticket: string; expiresAt: string; relayUrl?: string };
+/// 中繼版本低於最低版本(#100)時照發,另帶 `updateRequired: true` 與 `minRelayVersion`;不需要更新就省略這兩個欄位。
+export type RelayTicket = { ticket: string; expiresAt: string; relayUrl?: string; updateRequired?: true; minRelayVersion?: string };
 
 function invalid(message: string): ApiError {
   return new ApiError(400, "invalid_request", message);
@@ -154,8 +156,14 @@ async function signTicket(
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
     .sign(privateKey);
-  const relayUrl = await memberRelayUrl(env, memberId);
-  return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString(), ...(relayUrl === null ? {} : { relayUrl }) };
+  const target = await memberRelayTarget(env, memberId);
+  const minRelayVersion = minimumRelayVersion(env);
+  return {
+    ticket,
+    expiresAt: new Date(expiresAt * 1000).toISOString(),
+    ...(target === null ? {} : { relayUrl: target.relayUrl }),
+    ...(target?.updateRequired && minRelayVersion !== null ? { updateRequired: true as const, minRelayVersion } : {}),
+  };
 }
 
 /// `kid` 是公鑰的 RFC 7638 指紋,不必另外設定,簽章與清單永遠一致。
