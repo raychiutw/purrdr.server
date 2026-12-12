@@ -40,9 +40,13 @@ npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configurat
 | `POST /v1/members/me/subscription/google-play` | 存取權杖 | Android app 提交 Google Play 購買。body `{ purchaseToken, productId }`。後台向 Google 查證後寫入訂閱,回 `{ subscription }`(`store: "google_play"`)。商品不在白名單或 Google 查不到回 400 `invalid_purchase`;Google 連不上回 502 `store_unavailable`;token 屬於其他會員回 409 `subscription_in_use`(同 App Store,帶 `error.details`);會員已有另一個有效訂閱(任一商店)回 409 `subscription_already_active`。見下方「Google Play 串接」 |
 | `POST /v1/members/me/subscription/transfer` | 存取權杖 | 把屬於其他會員的 App Store 訂閱轉給目前會員。body `{ signedTransaction }`。回 `{ subscription, appAccountTokenUpdated }`,見「訂閱轉移」 |
 | `POST /v1/members/me/hosts/sync` | 存取權杖 | 主機同步(要有效的 Purrdr Plus)。body `{ changes: [...] }`,回 `{ hosts: [...], deletedHostIds: [...] }`,見下方「主機同步」 |
-| `POST /v1/members/me/relay-pairings` | 存取權杖 | 註冊中繼配對(#75、ADR-0019):body `{ keyHash, name? }`(`keyHash` 是主機上那把金鑰 32 bytes 的 SHA-256,小寫 hex)。只有營運者已開通的會員能註冊(未開通 403 `relay_not_enabled`)。回 201 `{ registered: true }`;重複註冊房間 id 不變。金鑰屬於別的會員 409 `relay_pairing_in_use`;撤銷過的金鑰 409 `relay_pairing_revoked`(要換新金鑰) |
+| `POST /v1/members/me/relay-pairings` | 存取權杖 | 註冊中繼配對(#75、ADR-0019):body `{ keyHash, name? }`(`keyHash` 是主機上那把金鑰 32 bytes 的 SHA-256,小寫 hex)。不需要營運者開通(#98、ADR-0021)。回 201 `{ registered: true }`;重複註冊房間 id 不變。金鑰屬於別的會員 409 `relay_pairing_in_use`;撤銷過的金鑰 409 `relay_pairing_revoked`(要換新金鑰) |
 | `DELETE /v1/members/me/relay-pairings/{keyHash}` | 存取權杖 | 撤銷自己的中繼配對(冪等,回 204;不是自己的或不存在也回 204)。撤銷後那把金鑰領不到憑證 |
-| `POST /v1/members/me/relay-tickets` | 存取權杖 | app 領中繼憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己、沒撤銷的裝置)。回 `{ ticket, expiresAt, relayUrl? }`;憑證 2 分鐘到期,只放匿名 id、房間 id、角色 `app`、裝置代號與時間。`relayUrl`(#87)是中繼服務網址 `wss://<網域>`(不帶路徑,連線路徑就是 `/`),來自環境設定 `RELAY_URL`;沒設或不合規格就省略這個欄位(不是 `null`),app 當成中繼網址尚未開通。錯誤碼見下表 |
+| `GET /v1/members/me/relay-binding` | 存取權杖 | 查綁定狀態(#98):回 `{ binding }`,沒綁定是 `null`。`binding` 是 `{ accountId, relayUrl, relayVersion, updatedDeviceId, updatedAt, sharedWithOtherMembers, tokens: [{ tokenId, expiresAt, deviceId, reportedAt }] }`;`sharedWithOtherMembers` 表示這個 Cloudflare 帳號是否還有其他會員綁定。全部非機密,後台不存 Cloudflare API 權杖或其雜湊 |
+| `PUT /v1/members/me/relay-binding` | 存取權杖 | 綁定或更新綁定(#98):body `{ accountId(32 位小寫 hex), relayUrl(wss://網域), relayVersion(1–64 字元), deviceId(自己沒撤銷的裝置,否則 404 `device_not_found`) }`,回 `{ binding }`。換帳號時清掉舊帳號的權杖清單 |
+| `DELETE /v1/members/me/relay-binding` | 存取權杖 | 解綁(冪等,回 204),權杖清單一併清掉 |
+| `POST /v1/members/me/relay-binding/tokens` | 存取權杖 | 回報權杖(#98):body `{ tokenId, expiresAt(ISO 8601 或 null), deviceId }`;同一 `tokenId` 只記一筆(重報更新到期日與裝置)。沒綁定回 409 `relay_not_bound`;回 `{ binding }` |
+| `POST /v1/members/me/relay-tickets` | 存取權杖 | app 領中繼憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己、沒撤銷的裝置)。回 `{ ticket, expiresAt, relayUrl? }`;憑證 2 分鐘到期,只放匿名 id、房間 id、角色 `app`、裝置代號與時間。`relayUrl`(#98)是這位會員綁定的中繼網址 `wss://<網域>`(不帶路徑,連線路徑就是 `/`);沒綁定或已解綁就省略這個欄位(不是 `null`),主機當成「還沒開通」。不再檢查營運者開通與每日額度。錯誤碼見下表 |
 | `POST /v1/relay/usage-report` | 中繼服務共享密鑰 | 中繼服務回報用量(#76):`Authorization: Bearer <RELAY_REPORT_SECRET>`,body `{ reportId, room, sub, messages, devices }`:`reportId` 這份回報的唯一 id(1–128 字元,重送同一個 id 不重複累加)、`room` 房間 id 與 `sub` 匿名 id(32 位小寫 hex,要對得上同一個中繼配對)、`messages` 這段時間的入站訊息數增量(0–1,000,000,000 的整數,累加到今天 UTC 的用量)、`devices` 目前連線中的 app 裝置代號(最多 16 個 64 位小寫 hex,整組取代,空陣列 = 沒有)。回 `{ accepted: true, duplicate, remaining }`:`remaining` 是這位會員今天(UTC)剩下的額度(上限減已用,最低 0;重送的回報也回目前值),中繼服務用它在連線中途判斷額度用完。不受 IP 限流;日誌不記房間 id、匿名 id 與裝置代號 |
 | `POST /v1/relay/host-ticket` | 中繼配對金鑰 | 主機服務領中繼憑證:body `{ key }`(金鑰 64 位小寫 hex)。回 `{ ticket, expiresAt, relayUrl? }`,角色 `host`;`relayUrl` 同上。不受裝置數上限影響 |
 | `POST /v1/members/me/push-pairings` | 存取權杖 | 註冊推播配對(不需要 Plus,#36)。body `{ keyHash, platform: "apns", deviceToken, environment: "production"\|"sandbox", deviceId?, deviceName?, model?, kinds?, name?, icon?, includePreview? }`;`kinds` 是要收的推播種類代號陣列,以 `GET /v1/push-kinds` 的清單為準(未知的代號 400 `invalid_request`;已知但已停用的代號略過、其餘照存,仍回 201,舊 app 的註冊不會因此整個失敗;PATCH 帶已停用的代號仍 400);舊版 app 新配對沒帶 `kinds` 時收 `blocked` 與 `daily_limit_reached`(維持只收「需要你」,上限通知本來就會收到)。`name`(#39,電腦名稱,規則同 `host_name`:控制字元換成空白、頭尾修掉、剩下空的當成沒帶,最長 64 字元)與 `icon: { symbol, color }`(主機圖示:`symbol` 是 SF Symbol 代號,字母、數字與 `.`,1～64 字元;`color` 是 `#RRGGBB` 或短名稱,字母開頭加字母數字,最長 32 字元,例如 `blue`;兩個都要)都選填,不帶不動原值;不存位址、IP 或任何連線資訊。同一個 `keyHash` 再送一次是更新(APNs token 輪替、改偏好;沒帶 `kinds`／`name`／`icon` 保留原本的)。裝置欄位見下方「通知裝置」。`includePreview`(#70)布林,沒帶保留原值(新配對預設 false),不是布林 400,見「通知預覽」。回 201 |
@@ -122,12 +126,11 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 | 401 | `relay_pairing_invalid` | 主機服務領憑證時,中繼配對金鑰不認得或已撤銷(app 端是 404,同一個代碼) |
 | 401 | `invalid_relay_secret` | 中繼服務回報用量時共享密鑰沒帶或不對(會員存取權杖不能當回報密鑰) |
 | 404 | `relay_room_unknown` | 回報的房間 id 沒有對應的中繼配對 |
-| 403 | `relay_not_enabled` | 這位會員沒有開通 Relay Mode(營運者開通,見「中繼開通」);app 收到後隱藏「中繼模式」 |
+| 409 | `relay_not_bound` | 回報權杖前要先綁定 Cloudflare 帳號(#98) |
 | 404 | `device_not_found` | 發 app 憑證、註冊 Live Activity 權杖或送出即時動態清單時 `deviceId` 不是自己的、已撤銷或不存在 |
 | 400 | `live_activity_list_too_long` | 即時動態清單超過 3 筆(#92,什麼都不存) |
 | 404 | `pairing_not_found` | (同上列,另)送出即時動態清單時 `pairing` 不是這位會員的配對 |
 | 409 | `relay_device_limit` | 這台主機已有 3 支 app 裝置在連線(依中繼服務最近的回報;同一支裝置重連不算) |
-| 429 | `relay_quota_exhausted` | 今天(UTC)的中繼入站訊息數已達上限(`daily_relay_limit`,預設 100,000;0 = 停用);帶 `Retry-After`(到下一個 UTC 0:00 的秒數) |
 | 503 | `relay_unavailable` | 後台沒設中繼憑證簽章金鑰(secret `RELAY_TICKET_PRIVATE_KEY`);Relay Mode 上線前的預設狀態 |
 | 429 | `daily_limit_reached` | 這個會員今天(UTC)的推播已達每日上限(預設 100,會員欄位 `daily_push_limit` 可調);帶 `Retry-After`(到下一個 UTC 0:00 的秒數)。UTC 0:00 後恢復 |
 | 502 | `apns_failed` | APNs 拒絕或連不上(配對保留) |

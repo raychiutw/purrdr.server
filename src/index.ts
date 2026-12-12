@@ -20,6 +20,7 @@ import { registerPairing, revokePairing, sendPush } from "./push";
 import { consumePushBatch } from "./push-consumer";
 import { listKinds } from "./push-kinds";
 import { listDevices, listPairings, renameDevice, revokeDevice, updatePairing } from "./push-devices";
+import { deleteRelayBinding, putRelayBinding, relayBindingView, reportRelayToken } from "./relay-binding";
 import { issueAppTicket, issueHostTicket, registerRelayPairing, revokeRelayPairing } from "./relay-ticket";
 import { receiveUsageReport } from "./relay-usage";
 import { handleGooglePlayNotification, submitGooglePlayPurchase } from "./google-play";
@@ -178,6 +179,15 @@ async function route(request: Request, env: Env): Promise<Response> {
     case "POST /v1/members/me/relay-pairings":
       await registerRelayPairing(env, await authenticate(env, request), request);
       return json({ registered: true }, 201);
+    case "GET /v1/members/me/relay-binding":
+      return json({ binding: await relayBindingView(env, await authenticate(env, request)) });
+    case "PUT /v1/members/me/relay-binding":
+      return json({ binding: await putRelayBinding(env, await authenticate(env, request), request) });
+    case "DELETE /v1/members/me/relay-binding":
+      await deleteRelayBinding(env, await authenticate(env, request));
+      return new Response(null, { status: 204 });
+    case "POST /v1/members/me/relay-binding/tokens":
+      return json({ binding: await reportRelayToken(env, await authenticate(env, request), request) });
     case "POST /v1/members/me/relay-tickets":
       return json(await issueAppTicket(env, await authenticate(env, request), request));
     case "POST /v1/relay/usage-report":

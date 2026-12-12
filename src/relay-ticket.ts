@@ -1,13 +1,13 @@
 import { importPKCS8, SignJWT } from "jose";
-import { nextUtcMidnight } from "./daily-limit";
 import { MAX_HOST_NAME_LENGTH, readLabel } from "./host-label";
 import { ApiError, readJson, requireString } from "./http";
 import { pairingKeyHash } from "./pairing";
-import { DEFAULT_DAILY_RELAY_LIMIT, DEVICE_REPORT_FRESH_MS, newRelayAnonId, RELAY_DEVICE_LIMIT, relayUsedToday } from "./relay";
+import { DEVICE_REPORT_FRESH_MS, newRelayAnonId, RELAY_DEVICE_LIMIT } from "./relay";
+import { memberRelayUrl } from "./relay-binding";
 import { parseDeviceId } from "./tokens";
 
 /// 中繼配對與發憑證(#75、ADR-0019)。
-/// 後台檢查開通與額度後,發 2 分鐘的 ES256 簽名憑證;中繼服務只用公鑰驗簽名,不連 D1。
+/// 後台發 2 分鐘的 ES256 簽名憑證;中繼服務只用公鑰驗簽名,不連 D1。
 /// 憑證只放匿名 id(`sub`)、房間 id(`room`)、角色(`role`)、app 的裝置代號(`dev`)與時間,不放 email、會員 id 或登入身分。
 
 export const RELAY_TICKET_LIFETIME_SECONDS = 120;
@@ -15,15 +15,11 @@ const ISSUER = "purrdr-backend";
 const AUDIENCE = "purrdr-relay";
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-/// `relayUrl` 是中繼服務網址(#87),沒設或不合規格時省略,所以是選用欄位(只增不改,舊 app 忽略)。
+/// `relayUrl` 是會員綁定的中繼網址(#98),沒綁定時省略(主機呈現「還沒開通」),所以是選用欄位。
 export type RelayTicket = { ticket: string; expiresAt: string; relayUrl?: string };
 
 function invalid(message: string): ApiError {
   return new ApiError(400, "invalid_request", message);
-}
-
-function notEnabled(): ApiError {
-  return new ApiError(403, "relay_not_enabled", "Relay Mode isn't enabled for this account.");
 }
 
 function pairingInvalid(status: number): ApiError {
@@ -35,7 +31,7 @@ function pairingInvalid(status: number): ApiError {
 type PairingRow = { member_id: string; room_id: string; revoked_at: number | null };
 
 /// 註冊中繼配對:app 帶會員存取權杖,body `{ keyHash, name? }`(`keyHash` 是主機上那把金鑰 32 bytes 的 SHA-256)。
-/// 只有開通的會員能註冊。房間 id 在第一次註冊時隨機產生,之後重複註冊不變。
+/// 房間 id 在第一次註冊時隨機產生,之後重複註冊不變。
 export async function registerRelayPairing(env: Env, memberId: string, request: Request): Promise<void> {
   const body = await readJson(request);
   const keyHash = requireString(body, "keyHash");
@@ -43,9 +39,6 @@ export async function registerRelayPairing(env: Env, memberId: string, request: 
     throw invalid("keyHash must be 64 lowercase hex characters.");
   }
   const name = readLabel(body.name, "name", MAX_HOST_NAME_LENGTH);
-  if (!(await isEnabled(env, memberId))) {
-    throw notEnabled();
-  }
 
   // 先插入(已存在就不動),再讀回來判斷歸屬:同時到的兩個請求不會撞到唯一限制而回 500。
   await env.DB.prepare(
@@ -88,8 +81,8 @@ export async function issueHostTicket(env: Env, request: Request): Promise<Relay
     throw pairingInvalid(401);
   }
   const now = Date.now();
-  const anonId = await requireAllowed(env, row.member_id, now);
-  return signTicket(env, { role: "host", room: row.room_id }, anonId, now);
+  const anonId = await anonIdOf(env, row.member_id);
+  return signTicket(env, row.member_id, { role: "host", room: row.room_id }, anonId, now);
 }
 
 /// app 領憑證:body `{ keyHash, deviceId }`(`deviceId` 是推播裝置 id,要是自己的、沒撤銷的裝置)。
@@ -116,7 +109,7 @@ export async function issueAppTicket(env: Env, memberId: string, request: Reques
     throw new ApiError(404, "device_not_found", "This device isn't registered to your account.");
   }
   const now = Date.now();
-  const anonId = await requireAllowed(env, memberId, now);
+  const anonId = await anonIdOf(env, memberId);
 
   const code = await deviceCode(env, deviceId, row.room_id);
   const others = await env.DB.prepare("SELECT COUNT(*) AS count FROM relay_room_devices WHERE room_id = ? AND reported_at >= ? AND device_code != ?")
@@ -125,28 +118,13 @@ export async function issueAppTicket(env: Env, memberId: string, request: Reques
   if ((others?.count ?? 0) >= RELAY_DEVICE_LIMIT) {
     throw new ApiError(409, "relay_device_limit", `This host already has ${RELAY_DEVICE_LIMIT} devices connected.`);
   }
-  return signTicket(env, { role: "app", room: row.room_id, dev: code }, anonId, now);
+  return signTicket(env, memberId, { role: "app", room: row.room_id, dev: code }, anonId, now);
 }
 
-async function isEnabled(env: Env, memberId: string): Promise<boolean> {
-  const row = await env.DB.prepare("SELECT relay_mode FROM members WHERE id = ?").bind(memberId).first<{ relay_mode: number }>();
-  return row?.relay_mode === 1;
-}
-
-/// 發憑證前的檢查:會員要已開通、今日用量未達上限。回傳會員的匿名 id(舊資料沒有就補一個)。
-async function requireAllowed(env: Env, memberId: string, now: number): Promise<string> {
-  const row = await env.DB.prepare("SELECT relay_mode, daily_relay_limit, relay_anon_id FROM members WHERE id = ?")
-    .bind(memberId)
-    .first<{ relay_mode: number; daily_relay_limit: number | null; relay_anon_id: string | null }>();
-  if (row?.relay_mode !== 1) {
-    throw notEnabled();
-  }
-  const limit = row.daily_relay_limit ?? DEFAULT_DAILY_RELAY_LIMIT;
-  if ((await relayUsedToday(env, memberId, now)) >= limit) {
-    const retryAfter = Math.max(1, Math.ceil((nextUtcMidnight(now) - now) / 1000));
-    throw new ApiError(429, "relay_quota_exhausted", "Today's Relay Mode quota is used up. It resets at 00:00 UTC.", { "retry-after": `${retryAfter}` });
-  }
-  if (row.relay_anon_id !== null) {
+/// 會員的匿名 id(舊資料沒有就補一個)。
+async function anonIdOf(env: Env, memberId: string): Promise<string> {
+  const row = await env.DB.prepare("SELECT relay_anon_id FROM members WHERE id = ?").bind(memberId).first<{ relay_anon_id: string | null }>();
+  if (row?.relay_anon_id) {
     return row.relay_anon_id;
   }
   // 理論上每個會員都有(migration 補值、createMember 產生);保險起見補一個,同時到的請求以先寫入的為準。
@@ -157,6 +135,7 @@ async function requireAllowed(env: Env, memberId: string, now: number): Promise<
 
 async function signTicket(
   env: Env,
+  memberId: string,
   claims: { role: "host" | "app"; room: string; dev?: string },
   anonId: string,
   now: number,
@@ -174,27 +153,8 @@ async function signTicket(
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
     .sign(await importPKCS8(env.RELAY_TICKET_PRIVATE_KEY, "ES256"));
-  const relayUrl = relayServiceUrl(env);
+  const relayUrl = await memberRelayUrl(env, memberId);
   return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString(), ...(relayUrl === null ? {} : { relayUrl }) };
-}
-
-/// 環境設定 `RELAY_URL` 轉成給 app 與主機服務的中繼網址:只收 `wss://` 加網域(可帶連接埠),
-/// 中繼服務的連線路徑是 `/`,所以帶路徑(`/` 以外)、query、fragment 或帳密都視為不合規格,一律回 null(省略欄位,不外洩壞值)。
-export function relayServiceUrl(env: Env): string | null {
-  const raw = env.RELAY_URL?.trim();
-  if (!raw || raw.includes("?") || raw.includes("#")) {
-    return null;
-  }
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "wss:" || url.username !== "" || url.password !== "" || url.pathname !== "/" || url.host === "") {
-    return null;
-  }
-  return `wss://${url.host}`;
 }
 
 /// app 的裝置代號:HMAC-SHA256(金鑰由 `ACCESS_TOKEN_SECRET` 以 HKDF 加獨立標籤導出,訊息是 `裝置 id + 房間 id`)。

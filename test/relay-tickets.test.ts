@@ -94,13 +94,12 @@ describe("中繼配對的建立與撤銷", () => {
     expect(JSON.stringify(row)).not.toContain(key);
   });
 
-  it("未開通的會員不能註冊配對(relay_not_enabled)", async () => {
+  it("不需要營運者開通:一般會員也能註冊配對並領憑證(#98)", async () => {
     const me = await member();
 
     const response = await register(me.accessToken, newKey());
 
-    expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe("relay_not_enabled");
+    expect(response.status).toBe(201);
   });
 
   it("keyHash 不是 64 位小寫 hex 回 400;沒有存取權杖回 401", async () => {
@@ -211,51 +210,6 @@ describe("主機服務領憑證", () => {
     expect(malformed.status).toBe(400);
   });
 
-  it("會員被關閉開通後回 403 relay_not_enabled", async () => {
-    const me = await enabledMember();
-    const { key } = await pairing(me);
-    await env.DB.prepare("UPDATE members SET relay_mode = 0 WHERE id = ?").bind(me.id).run();
-
-    const response = await hostTicket(key);
-
-    expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe("relay_not_enabled");
-  });
-
-  it("今日用量達上限回 429 relay_quota_exhausted 並帶 Retry-After;差一則仍放行", async () => {
-    const me = await enabledMember();
-    const { key } = await pairing(me);
-    await env.DB.prepare("UPDATE members SET daily_relay_limit = 50 WHERE id = ?").bind(me.id).run();
-    const now = Date.UTC(2026, 11, 6, 23, 0, 0);
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    await env.DB.prepare("INSERT INTO relay_daily_usage (member_id, day, used) VALUES (?, '2026-12-06', 49)").bind(me.id).run();
-
-    expect((await hostTicket(key)).status).toBe(200);
-
-    await env.DB.prepare("UPDATE relay_daily_usage SET used = 50").run();
-    const exhausted = await hostTicket(key);
-
-    expect(exhausted.status).toBe(429);
-    expect(exhausted.body.error.code).toBe("relay_quota_exhausted");
-    expect(exhausted.headers.get("retry-after")).toBe("3600");
-  });
-
-  it("每日上限為 0 立刻停用;昨天的用量不算今天", async () => {
-    const me = await enabledMember();
-    const { key } = await pairing(me);
-    const now = Date.UTC(2026, 11, 6, 1, 0, 0);
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    await env.DB.prepare("INSERT INTO relay_daily_usage (member_id, day, used) VALUES (?, '2026-12-05', 999999)").bind(me.id).run();
-
-    expect((await hostTicket(key)).status).toBe(200);
-
-    await env.DB.prepare("UPDATE members SET daily_relay_limit = 0 WHERE id = ?").bind(me.id).run();
-    const stopped = await hostTicket(key);
-
-    expect(stopped.status).toBe(429);
-    expect(stopped.body.error.code).toBe("relay_quota_exhausted");
-  });
-
   it("沒設簽章金鑰時回 503 relay_unavailable(不是 500)", async () => {
     const me = await enabledMember();
     const { key } = await pairing(me);
@@ -336,21 +290,6 @@ describe("app 領憑證", () => {
     expect(response.status).toBe(401);
   });
 
-  it("未開通回 403 relay_not_enabled;額度用完回 429 relay_quota_exhausted", async () => {
-    const me = await enabledMember();
-    await insertDevice(me.id);
-    const { keyHash } = await pairing(me);
-
-    await env.DB.prepare("UPDATE members SET daily_relay_limit = 0 WHERE id = ?").bind(me.id).run();
-    const exhausted = await appTicket(me.accessToken, keyHash);
-    await env.DB.prepare("UPDATE members SET relay_mode = 0 WHERE id = ?").bind(me.id).run();
-    const disabled = await appTicket(me.accessToken, keyHash);
-
-    expect(exhausted.status).toBe(429);
-    expect(exhausted.body.error.code).toBe("relay_quota_exhausted");
-    expect(disabled.status).toBe(403);
-    expect(disabled.body.error.code).toBe("relay_not_enabled");
-  });
 });
 
 describe("裝置數上限(每台主機最多 3 支)", () => {

@@ -378,7 +378,7 @@ describe("會員快照的 relayUsage", () => {
     expect(response.body.member.relayUsage).toMatchObject({ used: 0, hosts: [] });
   });
 
-  it("發憑證讀同一份回報:用量回報達上限後領憑證回 relay_quota_exhausted;已滿 3 支裝置回 relay_device_limit", async () => {
+  it("發憑證讀同一份回報:已滿 3 支裝置回 relay_device_limit;用量達上限不再擋發憑證(#98)", async () => {
     const me = await member();
     const key = newKey();
     await api("POST", "/v1/members/me/relay-pairings", { accessToken: me.accessToken, body: { keyHash: await hashOf(key) } });
@@ -396,7 +396,6 @@ describe("會員快照的 relayUsage", () => {
 
     expect(full.status).toBe(409);
     expect(full.body.error.code).toBe("relay_device_limit");
-    expect(exhausted.status).toBe(429);
-    expect(exhausted.body.error.code).toBe("relay_quota_exhausted");
+    expect(exhausted.status).toBe(200);
   });
 });
