@@ -34,7 +34,7 @@ test("上傳 metadata 帶 DO binding;首次部署多帶 new_sqlite_classes migra
 });
 
 test("不需要任何部署端變數:沒有 plain_text binding,也不提 BACKEND_URL(中繼不連後台)", () => {
-  assert.deepEqual(manifest.requiredVars, []);
+  assert.equal("requiredVars" in manifest, false);
   for (const metadata of [manifest.initialMetadata, manifest.updateMetadata]) {
     assert.deepEqual(metadata.bindings, [{ type: "durable_object_namespace", name: "ROOM", class_name: "Room" }]);
   }
