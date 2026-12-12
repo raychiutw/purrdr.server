@@ -1,5 +1,6 @@
 import { Room } from "./room";
 import { errorResponse, RelayError } from "./errors";
+import { fromHex, HEX_64, toHex, unauthorized } from "./shared";
 import relayVersion from "../version.json";
 
 export { Room };
@@ -7,22 +8,12 @@ export { Room };
 /// 中繼服務入口(purrdr.server#77、ADR-0018、ADR-0032):驗房間金鑰,通過就把連線交給那個房間(Durable Object)。
 /// 不連後台、不連 D1、不存會員資料;金鑰一律放 header(不放 URL),日誌只留聚合數字。
 
-const HEX_64 = /^[0-9a-f]{64}$/;
 const KEY_HEADER = "purrdr-relay-key";
 const ROOM_HEADER = "purrdr-room";
 
-function unauthorized(): RelayError {
-  return new RelayError(401, "relay_unauthorized", "The relay key is missing, invalid or not allowed.");
-}
-
-function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
-}
-
 /// SHA-256(解碼後的 32 bytes),寫成 64 位小寫 hex:房間 id 與 app 金鑰雜湊都是這個。
 async function hashKey(keyHex: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", hexToBytes(keyHex)));
-  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", fromHex(keyHex))));
 }
 
 function requireKey(request: Request): string {

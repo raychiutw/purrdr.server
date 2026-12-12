@@ -281,7 +281,7 @@ app 遇到沒帶或不認得的值沿用本機圖示(沒有就用預設)。
 **`0028_drop_relay_backend.sql` 不可逆**(刪 `relay_pairings`、`relay_bindings`、`relay_tokens` 與 `members.relay_anon_id`),正式環境依序:
 
 1. 確認新版 app(purrdr.ios#1330)與新版主機服務(purrdr.host#331)都已發佈,舊版不再呼叫這些路徑。
-2. **先備份 D1**,再部署後台並套用 migration:先 stage、再 production,`npx wrangler d1 migrations apply <D1 名稱> --remote`。
+2. **先備份 D1**。合併進 master 後 `deploy-stage.yml` 會自動對 stage 套 migration 並部署(`0028` 也在其中,所以備份要在合併之前做);stage 確認沒問題,再手動對 production 執行:先 `npx wrangler d1 migrations apply <D1 名稱> --remote`,再 `npx wrangler deploy`(production 不自動部署)。
 3. 清掉不再使用的 secret:`npx wrangler secret delete RELAY_TICKET_PRIVATE_KEY`(stage 加 `--env stage`);若設過 `RELAY_TICKET_PREVIOUS_PUBLIC_KEYS`、`RELAY_MIN_VERSION`(vars)也從 `wrangler.jsonc` 與 Dashboard 移除。
 4. 後台若還留著 `RELAY_REPORT_SECRET`(#99 已不使用),同樣 `npx wrangler secret delete RELAY_REPORT_SECRET`。
 
@@ -392,7 +392,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 - **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗證方式;2.0.0 起改房間金鑰,與 1.x 不相容)就升 `relay/version.json`;App 只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
 - **取得產物**:`npm run build:relay`(本機以 `wrangler deploy --dry-run` 打包,不連 Cloudflare),輸出到 `relay-artifact/`(不進 git):
   - `index.js`:單一 ES module(minify,不含 source map),匯出 `default`(fetch 入口)與 `Room`(Durable Object)。
-  - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`、`requiredVars`(部署端必須提供的 `plain_text` 設定名稱,目前是空陣列),以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding、`observability`(關掉 invocation log)與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
+  - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`,以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding、`observability`(關掉 invocation log)與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
 - **大小檢查**:壓縮後超過免費方案上限 3 MB 時 `build:relay` 失敗;CI 會跑這一步,測試在 `scripts/tests/relay-artifact.node-test.mjs`。
 
 ## stage 環境

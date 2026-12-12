@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { errorResponse, RelayError } from "./errors";
+import { fromHex, HEX_64, toHex, unauthorized } from "./shared";
 
 /// 一台主機一個房間(purrdr.server#77、ADR-0018、ADR-0032):Hibernation API、SQLite-backed。
 /// - 主機單連線(新的取代舊的);app 最多 3 條,同一把 app 金鑰(以雜湊區分)重連取代自己。
@@ -16,26 +17,23 @@ const CLOSE_UNSUPPORTED = 1003;
 const MAX_KEYS = 256;
 const MAX_LIST_BYTES = 32 * 1024;
 const PAIRING_TTL_MS = 5 * 60_000;
-const HEX_64 = /^[0-9a-f]{64}$/;
+const PAIRING_RECORD_RETENTION_MS = 24 * 60 * 60_000;
 const STORAGE_KEY = "appKeys";
 
 type KeyScope = "device" | "pairing";
 
-/// 房間存的清單:雜湊 → scope;配對用金鑰另記作廢時間(第一次收到起算,重送不延長)。
-type StoredKeys = { scopes: Record<string, KeyScope>; pairingExpiresAt: Record<string, number> };
+/// 主機送來的清單項目。
+type KeyEntry = { hash: string; scope: KeyScope };
+
+/// 房間存的清單:雜湊 → scope;配對用金鑰另記第一次收到的時間(到期以它起算,移出再加回也不重算)。
+type StoredKeys = { scopes: Record<string, KeyScope>; pairingFirstSeenAt: Record<string, number> };
 
 /// 連線的角色:主機服務或 app。
 export type RelayRole = "host" | "app";
 
-type Attachment = { role: RelayRole; keyHash: string | null; scope: KeyScope | null; id: string | null; gone: boolean };
-
-function toHex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function fromHex(hex: string): Uint8Array {
-  return new Uint8Array(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
-}
+type HostAttachment = { role: "host"; gone: boolean };
+type AppAttachment = { role: "app"; keyHash: string; scope: KeyScope; id: string; gone: boolean };
+type Attachment = HostAttachment | AppAttachment;
 
 export class Room extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -47,6 +45,8 @@ export class Room extends DurableObject<Env> {
     return ws.deserializeAttachment() as Attachment;
   }
 
+  private live(role: "host"): { ws: WebSocket; att: HostAttachment }[];
+  private live(role: "app"): { ws: WebSocket; att: AppAttachment }[];
   private live(role: RelayRole): { ws: WebSocket; att: Attachment }[] {
     return this.ctx
       .getWebSockets(role)
@@ -86,54 +86,58 @@ export class Room extends DurableObject<Env> {
 
   private async admit(request: Request): Promise<Response> {
     const role = request.headers.get("x-relay-role") as RelayRole;
-    const keyHash = role === "app" ? request.headers.get("x-relay-key-hash")! : null;
-    let scope: KeyScope | null = null;
-    if (role === "app") {
-      scope = await this.scopeFor(keyHash!);
-      if (scope === null) {
-        throw new RelayError(401, "relay_unauthorized", "The relay key is missing, invalid or not allowed.");
-      }
-    }
-
-    const apps = this.live("app");
-    if (role === "app" && !apps.some(({ att }) => att.keyHash === keyHash) && apps.length >= APP_LIMIT) {
-      throw new RelayError(409, "relay_device_limit", "This host already has the maximum number of connected devices.");
-    }
-
-    // 先處理被取代的舊連線,再接受新的:主機看到的順序是舊的離開、新的上來。
     if (role === "host") {
-      for (const { ws } of this.live("host")) {
-        this.retire(ws, CLOSE_REPLACED, "replaced");
-      }
-    } else {
-      for (const { ws, att } of apps.filter(({ att }) => att.keyHash === keyHash)) {
-        this.retire(ws, CLOSE_REPLACED, "replaced");
-        for (const host of this.live("host")) {
-          this.notify(host.ws, { type: "app", state: "down", id: att.id });
-        }
-      }
+      return this.admitHost();
     }
+    const keyHash = request.headers.get("x-relay-key-hash");
+    const scope = keyHash === null ? null : await this.scopeFor(keyHash);
+    if (keyHash === null || scope === null) {
+      throw unauthorized();
+    }
+    return this.admitApp(keyHash, scope);
+  }
 
+  private admitHost(): Response {
+    // 先處理被取代的舊連線,再接受新的:主機看到的順序是舊的離開、新的上來。
+    for (const { ws } of this.live("host")) {
+      this.retire(ws, CLOSE_REPLACED, "replaced");
+    }
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    const id = role === "app" ? toHex(crypto.getRandomValues(new Uint8Array(CONNECTION_ID_BYTES))) : null;
-    this.ctx.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ role, keyHash, scope, id, gone: false } satisfies Attachment);
+    this.ctx.acceptWebSocket(server, ["host"]);
+    server.serializeAttachment({ role: "host", gone: false } satisfies HostAttachment);
 
-    if (role === "host") {
-      for (const { ws, att } of this.live("app")) {
-        this.notify(server, { type: "app", state: "up", id: att.id, scope: att.scope });
-        this.notify(ws, { type: "peer", state: "up" });
-      }
-    } else {
-      const hosts = this.live("host");
-      this.notify(server, { type: "peer", state: hosts.length > 0 ? "up" : "down" });
-      for (const host of hosts) {
-        this.notify(host.ws, { type: "app", state: "up", id, scope });
+    for (const { ws, att } of this.live("app")) {
+      this.notify(server, { type: "app", state: "up", id: att.id, scope: att.scope });
+      this.notify(ws, { type: "peer", state: "up" });
+    }
+    console.log(JSON.stringify({ event: "connect", role: "host" }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private admitApp(keyHash: string, scope: KeyScope): Response {
+    const apps = this.live("app");
+    if (!apps.some(({ att }) => att.keyHash === keyHash) && apps.length >= APP_LIMIT) {
+      throw new RelayError(409, "relay_device_limit", "This host already has the maximum number of connected devices.");
+    }
+    for (const { ws, att } of apps.filter(({ att }) => att.keyHash === keyHash)) {
+      this.retire(ws, CLOSE_REPLACED, "replaced");
+      for (const host of this.live("host")) {
+        this.notify(host.ws, { type: "app", state: "down", id: att.id });
       }
     }
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    const id = toHex(crypto.getRandomValues(new Uint8Array(CONNECTION_ID_BYTES)));
+    this.ctx.acceptWebSocket(server, ["app"]);
+    server.serializeAttachment({ role: "app", keyHash, scope, id, gone: false } satisfies AppAttachment);
 
-    console.log(JSON.stringify({ event: "connect", role }));
+    const hosts = this.live("host");
+    this.notify(server, { type: "peer", state: hosts.length > 0 ? "up" : "down" });
+    for (const host of hosts) {
+      this.notify(host.ws, { type: "app", state: "up", id, scope });
+    }
+    console.log(JSON.stringify({ event: "connect", role: "app" }));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -144,7 +148,7 @@ export class Room extends DurableObject<Env> {
     if (scope === undefined) {
       return null;
     }
-    if (scope === "pairing" && Date.now() >= (stored!.pairingExpiresAt[keyHash] ?? 0)) {
+    if (scope === "pairing" && Date.now() >= (stored?.pairingFirstSeenAt[keyHash] ?? 0) + PAIRING_TTL_MS) {
       return null;
     }
     return scope;
@@ -159,18 +163,24 @@ export class Room extends DurableObject<Env> {
     }
     const previous = await this.ctx.storage.get<StoredKeys>(STORAGE_KEY);
     const now = Date.now();
-    const next: StoredKeys = { scopes: {}, pairingExpiresAt: {} };
+    const next: StoredKeys = { scopes: {}, pairingFirstSeenAt: {} };
+    // 已過期的紀錄保留一陣子:移出清單再加回,不能因此重新起算。
+    for (const [hash, firstSeenAt] of Object.entries(previous?.pairingFirstSeenAt ?? {})) {
+      if (now - firstSeenAt < PAIRING_RECORD_RETENTION_MS) {
+        next.pairingFirstSeenAt[hash] = firstSeenAt;
+      }
+    }
     for (const { hash, scope } of parsed) {
       next.scopes[hash] = scope;
       if (scope === "pairing") {
-        next.pairingExpiresAt[hash] = previous?.scopes[hash] === "pairing" ? (previous.pairingExpiresAt[hash] ?? now + PAIRING_TTL_MS) : now + PAIRING_TTL_MS;
+        next.pairingFirstSeenAt[hash] ??= now;
       }
     }
     await this.ctx.storage.put(STORAGE_KEY, next);
 
     // 配對連線不踢(核准事件還要經它送達),只擋新的;device 金鑰被移除就立刻斷線。
     for (const { ws, att } of this.live("app")) {
-      if (att.scope === "device" && next.scopes[att.keyHash!] !== "device") {
+      if (att.scope === "device" && next.scopes[att.keyHash] !== "device") {
         this.retire(ws, CLOSE_REVOKED, "revoked");
         this.notify(host, { type: "app", state: "down", id: att.id });
       }
@@ -202,7 +212,7 @@ export class Room extends DurableObject<Env> {
         return;
       }
       const framed = new Uint8Array(CONNECTION_ID_BYTES + message.byteLength);
-      framed.set(fromHex(att.id!), 0);
+      framed.set(fromHex(att.id), 0);
       framed.set(new Uint8Array(message), CONNECTION_ID_BYTES);
       hosts[0]!.ws.send(framed);
       return;
@@ -267,7 +277,7 @@ function looksLikeKeyList(text: string): boolean {
 }
 
 /// 嚴格解析 `{"type":"app_keys","v":1,"keys":[{"hash","scope"}]}`;任何不合格回 null。
-function parseKeyList(text: string): { hash: string; scope: KeyScope }[] | null {
+function parseKeyList(text: string): KeyEntry[] | null {
   if (new TextEncoder().encode(text).byteLength > MAX_LIST_BYTES) {
     return null;
   }
@@ -281,7 +291,7 @@ function parseKeyList(text: string): { hash: string; scope: KeyScope }[] | null 
     return null;
   }
   const seen = new Set<string>();
-  const entries: { hash: string; scope: KeyScope }[] = [];
+  const entries: KeyEntry[] = [];
   for (const item of body.keys as { hash?: unknown; scope?: unknown }[]) {
     if (item === null || typeof item !== "object" || typeof item.hash !== "string" || !HEX_64.test(item.hash) || (item.scope !== "device" && item.scope !== "pairing") || seen.has(item.hash)) {
       return null;

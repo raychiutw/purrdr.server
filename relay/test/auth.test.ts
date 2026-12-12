@@ -165,6 +165,31 @@ describe("清單更新", () => {
     expect((await connectApp(PAIRING_KEY_2)).response.status).toBe(101);
   });
 
+  it("配對用金鑰被移出清單再加回:仍以第一次收到的時間到期", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const host = await startRoom([{ key: PAIRING_KEY, scope: "pairing" }]);
+    clock.mockReturnValue(start + 3 * 60_000);
+    await publishKeys(host, []);
+    clock.mockReturnValue(start + 4 * 60_000);
+    await publishKeys(host, [{ key: PAIRING_KEY, scope: "pairing" }]);
+
+    clock.mockReturnValue(start + 5 * 60_000 + 1_000);
+
+    await expectUnauthorized(connectApp(PAIRING_KEY));
+  });
+
+  it("配對用金鑰過期後被移出清單、之後再加回:仍視為過期", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const host = await startRoom([{ key: PAIRING_KEY, scope: "pairing" }]);
+    clock.mockReturnValue(start + 10 * 60_000);
+    await publishKeys(host, []);
+    await publishKeys(host, [{ key: PAIRING_KEY, scope: "pairing" }]);
+
+    await expectUnauthorized(connectApp(PAIRING_KEY));
+  });
+
   it("過期的配對金鑰已連著的連線不受影響", async () => {
     const start = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
