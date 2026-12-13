@@ -10,6 +10,8 @@ export { Room };
 
 const KEY_HEADER = "purrdr-relay-key";
 const ROOM_HEADER = "purrdr-room";
+// 房間建在第一次 get() 附近的機房且不再搬;指定東北亞,best effort、只影響新房間。
+const ROOM_LOCATION_HINT: DurableObjectLocationHint = "apac-ne";
 
 /// SHA-256(解碼後的 32 bytes),寫成 64 位小寫 hex:房間 id 與 app 金鑰雜湊都是這個。
 async function hashKey(keyHex: string): Promise<string> {
@@ -56,7 +58,7 @@ export default {
         forwardedHeaders["x-relay-role"] = "app";
         forwardedHeaders["x-relay-key-hash"] = await hashKey(key);
       }
-      return await env.ROOM.get(env.ROOM.idFromName(roomId)).fetch(new Request("https://room.internal/connect", { headers: forwardedHeaders }));
+      return await env.ROOM.get(env.ROOM.idFromName(roomId), { locationHint: ROOM_LOCATION_HINT }).fetch(new Request("https://room.internal/connect", { headers: forwardedHeaders }));
     } catch (error) {
       if (error instanceof RelayError) {
         console.log(JSON.stringify({ event: "reject", code: error.code }));
