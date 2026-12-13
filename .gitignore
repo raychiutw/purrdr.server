@@ -8,3 +8,7 @@ node_modules/
 
 # macOS
 .DS_Store
+
+# 中繼可上傳的建置產物(npm run build:relay)
+relay-artifact/
+relay/dist/

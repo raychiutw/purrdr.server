@@ -5,8 +5,4 @@ interface Env {
   APP_STORE_API_KEY?: string;
   /** Google Play Developer API 服務帳戶金鑰(JSON 金鑰檔全文,或只放 private_key 的 PEM)。 */
   GOOGLE_PLAY_SERVICE_ACCOUNT_KEY?: string;
-  /** 簽中繼憑證(ES256)的私鑰 PEM 全文(PKCS#8);中繼服務只拿公鑰驗簽。沒設定時發憑證回 503 relay_unavailable(Relay Mode 上線前可以不設)。 */
-  RELAY_TICKET_PRIVATE_KEY?: string;
-  /** 中繼服務回報用量時帶的共享密鑰(Bearer),至少 32 bytes 隨機值。沒設定時回報入口回 503 relay_unavailable。 */
-  RELAY_REPORT_SECRET?: string;
 }
