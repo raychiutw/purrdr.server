@@ -1,5 +1,7 @@
 # Relay Mode:用 Cloudflare Durable Object 轉送連線,接受偶爾被回收
 
+> 2026-12-12:帳號部分(與後台共用 Cloudflare 帳號)由 ADR-0021 取代：中繼服務改部署在會員綁定的 Cloudflare 帳號。
+
 Relay Mode(`raychiutw/purrdr.ios#891`)讓 app 與主機不必直連,改由後台的 relay 轉送。#65 實測了 Durable Object(DO)能不能撐住長時間的 WebSocket。使用者 2026-12-06 看過中期結果後決定採用,並接受下面的限制。
 
 ## 決策
