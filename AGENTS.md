@@ -1,35 +1,45 @@
-# AGENTS.md
+# purrdr.server
 
-## 專案性質
+## Matt Pocock skill 工作流
 
-Purrdr 的後台：Cloudflare Worker + D1,負責會員登入、訂閱權限、推播轉送與主機同步(聊天與終端機不經過這裡)。從 app repo [`raychiutw/purrdr.ios`](https://github.com/raychiutw/purrdr.ios) 的 `backend/` 抽出(保留歷史),**公開 repo**。API、資料表與上線前設定見 [`docs/backend.md`](docs/backend.md)(`README.md` 只給第一次看到這個 repo 的人讀用途)。
+程式變更一律走這個流程：
 
-三個 repo(app、host、server)各自定義自己的詞彙與 ADR、各自編號;跨 repo 引用 ADR 一律寫成 `<repo>#ADR-<編號>`(例如 `purrdr.ios#ADR-0004`),本 repo 的 ADR 不加前綴。
-- 詞彙 [`GLOSSARY.md`](GLOSSARY.md):後台自己的名詞(Purrdr 後台、推播配對、主機在線狀態、通知種類、通知裝置、會員、訂閱、部署環境)。app 的名詞見 app repo 的 [`GLOSSARY.md`](https://github.com/raychiutw/purrdr.ios/blob/master/GLOSSARY.md)
-- 決策 [`docs/adr/`](docs/adr):0001 stage 環境、0007 會員與訂閱、0016 推播主機名稱與通知種類、0017 主機在線心跳、0018 Relay 用 Durable Object、0019 中繼服務的存取控制與用量、0020 新裝置核准推播是帳號層級;新的 ADR 接下一個號(目前 0021)。app 的決策見 [`purrdr.ios/docs/adr/`](https://github.com/raychiutw/purrdr.ios/tree/master/docs/adr)(推播 `purrdr.ios#ADR-0004`、改名 `purrdr.ios#ADR-0009`)
-- 後台的 issue 與 spec 開在本 repo 的 GitHub Issues。引用 app repo 的 issue 一律寫成 `raychiutw/purrdr.ios#<數字>`;抽出前的舊 commit 寫的 `#<數字>` 指 app repo。
-- 主機端(主機服務、主機外掛)在 [`raychiutw/purrdr.host`](https://github.com/raychiutw/purrdr.host)。
+`/grill-with-docs → /to-spec → /to-tickets → /implement → /code-review → /pr`
 
-`relay/` 是獨立的中繼服務 Worker(ADR-0018、ADR-0019),有自己的 `wrangler.jsonc`、型別與 vitest 設定;細節見 [`docs/backend.md`](docs/backend.md)「中繼服務」。
+1. **釐清 `/grill-with-docs`**：能從 repo 查到的自己查，確認共識後才實作。詞彙寫進 `GLOSSARY.md`；難以逆轉、缺脈絡會困惑、有真實取捨三者都成立才開 ADR。
+2. **規格 `/to-spec`**：發到 GitHub Issues，標 `ready-for-agent`。
+3. **拆票 `/to-tickets`**：拆成可獨立驗證的垂直切片，標明 blocking。
+4. **實作 `/implement`**：在 feature branch 上以 `/tdd` 一次一個紅綠切片。整份 spec 一次做完用 `/implement-spec`。
+5. **審查 `/code-review`**：Standards 與 Spec 分開列，處理完所有採納的問題。
+6. **開 PR `/pr`**：不直接 commit 到 `master`。CI 通過後以 merge commit 合併，不用 squash。
 
-## 技術棧
+- 單一 session 做得完的小功能，釐清後可以直接 `/implement`。
+- 步驟 1–3 在同一個 context 完成，不中途 compact；接近上限用 `/handoff`。每個 `/implement` 用新的 context。
+- production code 變更先寫失敗測試，並真的跑出紅燈、留下輸出。紀錄放 `.tdd-logs/`（不進 git），摘要寫在 PR。
 
-TypeScript、Cloudflare Workers、D1(`migrations/`)、`jose`;測試用 vitest + `@cloudflare/vitest-plugin`(Workers 本機測試環境與本機 D1)。
+### 其他入口
 
-## 常用指令
+| 情境 | 用 |
+|---|---|
+| Bug、效能退化 | `/diagnosing-bugs`，先建立會變紅的指令再修 |
+| 外部進來的 issue | `/triage`；`/to-tickets` 產的票不用再 triage |
+| 需要跑起來才能回答的設計問題 | `/prototype` |
+| 大到一個 session 裝不下、方向未明 | `/wayfinder`，產出決策後交給 `/to-spec` |
+| 模組介面、架構 | `/codebase-design` |
+| 詞彙、ADR | `/domain-modeling` |
+| 不確定用哪個 | `/ask-matt` |
 
-```bash
-npm ci
-npm run typecheck   # tsc + 檢查 worker-configuration.d.ts 是否與 wrangler.jsonc 一致(含 relay/)
-npm test            # vitest run(含 relay/);不連 Cloudflare、不連 Apple／Google、不用真金鑰
-npm run types       # 改了 wrangler.jsonc 之後重新產生 worker-configuration.d.ts(relay/ 的用 npm run types:relay)
-```
+### 哪些 skill 可以自主呼叫
 
-CI(`.github/workflows/ci.yml`,PR 與推到 `master`):`npm ci`、`npm run typecheck`、`npm test`。actions 一律 pin 到 commit SHA。
+- **只能由擁有者輸入 `/name`**：`ask-matt`、`grill-with-docs`、`grill-me`、`to-spec`、`to-tickets`、`implement`、`implement-spec`、`triage`、`wayfinder`、`improve-codebase-architecture`、`handoff`、`retro`、`setup-matt-pocock-skills`、`teach`。
+- **agent 可自主呼叫**：`tdd`、`code-review`、`diagnosing-bugs`、`domain-modeling`、`codebase-design`、`prototype`、`research`、`grilling`、`pr`、`wizard`、`writing-for-agents`。
+- 沒出現在 session 的 skill 清單不代表沒安裝。Codex 裝在 `~/.agents/skills/`，Claude Code 裝在 `~/.claude/plugins/cache/`。
 
-## 部署
+### 設定
 
-**後台由使用者手動部署**(`npx wrangler d1 migrations apply purrdr --remote`、`npx wrangler deploy`),不會跟著 app 發布上線，Release 也不部署。**stage 環境例外**:合併進 `master` 後 CI(`.github/workflows/deploy-stage.yml`)自動對 stage 套 migration 並部署,見 [`docs/backend.md`](docs/backend.md)「stage 環境」與 [ADR-0001](docs/adr/0001-stage-environment.md);production 一律不自動。Agent 不要執行 deploy、migration `--remote` 或 `wrangler secret`(含 `--env stage`)。
+- **Issue tracker**：GitHub Issues（`raychiutw/purrdr.server`），用 `gh` 操作。
+- **Triage labels**：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。
+- **Domain docs**：single-context，根目錄 `GLOSSARY.md` 與 `docs/adr/`。
 
 ## 版號規則
 
@@ -46,27 +56,6 @@ CI(`.github/workflows/ci.yml`,PR 與推到 `master`):`npm ci`、`npm run typeche
 - 只改文件或 CI、使用者不受影響時，不遞增版號。
 - 功能 PR 不改版號；發版 PR 集中改版號與 CHANGELOG。只有一個 PR 的版本可以直接在那個 PR 改。
 - CHANGELOG 用一般使用者看得懂的白話寫，不寫內部實作、協定名稱或 issue 編號。
-- 要改的檔案與發行流程見下面「版本與 Release」。
-
-## 版本與 Release
-
-- 版本號放 `package.json` 的 `version`(語意化版本,起點 `0.1.0`)。`CHANGELOG.md` 每版一段 `## <版本>`,用一般使用者看得懂的白話寫這版改了什麼,不寫內部實作、協定名稱或 issue 編號。
-- 要發行一版:開 PR 把 `package.json` 的版本號升上去(`npm version <新版本> --no-git-tag-version`,連 `package-lock.json` 一起改),同一個 PR 在 `CHANGELOG.md` 加上那個版本的段落。PR CI 的「版本說明」會檢查目前版本在 `CHANGELOG.md` 有對應段落,沒有就失敗。
-- PR 合併進 `master` 且版本號有變時,`.github/workflows/release.yml` 自動打 tag `v<版本>` 並建立 GitHub Release,說明是「## 本版更新」接 `CHANGELOG.md` 那一段(沒有對應段落只警告,不擋發行)。也可手動觸發(`gh workflow run release.yml --ref master`),但同一版本的 Release 已存在時會失敗、不覆蓋。維護分支 `release/*`(例如 0.55.x 的修正)同樣會發行,但該 Release 不標為最新;其他分支不能發行。判斷邏輯在 `scripts/release-decision.sh`,測試在 `scripts/tests/`(`npm test` 會一併跑)。
-- **Release 不部署**:不執行 migration、不上傳 Worker、不碰 secret。部署仍由使用者手動(見「部署」)。
-- 還沒有版本機制之前部署過的內容不補 tag;`0.1.0` 的說明涵蓋到這個版本為止的全部功能。
-
-## 規範
-
-- **公開 repo,機密不進 repo。** `wrangler.jsonc` 的 `vars` 只放識別碼(bundle id、Apple Team ID、各 Key ID、Google client ID、Apple 根憑證、App Store ID),這些在 app 或 Apple 端本來就看得到,單獨拿到不能做任何事,所以可以公開。私鑰、`.p8`、簽章密鑰與 token 一律用 `wrangler secret put`(由使用者執行),不寫進程式、測試、文件或 commit message;`.dev.vars`、`.env` 已被 `.gitignore` 擋住。測試用的金鑰由 `vitest.config.ts` 每次現場產生,不使用真的 Apple／Google 金鑰。
-
-- `if`／`else`／`for`／`while` 一律加大括號，單行本體也不省略。
-
-- 新增的會員資料表一律 `REFERENCES members(id) ON DELETE CASCADE`;API 與 app 的對應改動(例如主機同步欄位)要兩個 repo 一起改。
-
-## 開發流程
-
-- 走 Matt Pocock skill 工作流:`/grill-with-docs` → `/to-spec` → `/to-tickets` → `/implement`。
-- TDD:production code 變更先寫失敗測試，並真的跑出紅燈、留下輸出;紀錄放 `.tdd-logs/`(不進 git),摘要寫在 PR。
-- 不直接 commit 到 `master`:開 feature branch,push 後開 PR,CI 全綠後以 **merge commit** 合併(不 squash)。
-- 文件、註解、commit message 用繁體中文(台灣用語),技術名詞保留英文。
+- 版號放 `package.json`，用 `npm version <新版本> --no-git-tag-version` 連 `package-lock.json` 一起改；同一個 PR 在 `CHANGELOG.md` 加 `## <版號>` 段落。
+- 合併進 `master` 且版號有變時，`release.yml` 自動建立 `v<版號>` tag 與 GitHub Release。
+- Release 不部署。production 由使用者手動部署，agent 不執行 deploy、migration `--remote` 或 `wrangler secret`（含 `--env stage`）。
