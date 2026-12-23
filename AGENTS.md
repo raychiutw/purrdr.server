@@ -31,6 +31,23 @@ CI(`.github/workflows/ci.yml`,PR 與推到 `master`):`npm ci`、`npm run typeche
 
 **後台由使用者手動部署**(`npx wrangler d1 migrations apply purrdr --remote`、`npx wrangler deploy`),不會跟著 app 發布上線，Release 也不部署。**stage 環境例外**:合併進 `master` 後 CI(`.github/workflows/deploy-stage.yml`)自動對 stage 套 migration 並部署,見 [`docs/backend.md`](docs/backend.md)「stage 環境」與 [ADR-0001](docs/adr/0001-stage-environment.md);production 一律不自動。Agent 不要執行 deploy、migration `--remote` 或 `wrangler secret`(含 `--env stage`)。
 
+## 版號規則
+
+格式是 `主版.次版.修訂`（`x.y.z`）。purrdr 四個 repo（ios、host、server、desktop）各自獨立編號，不必相同。
+
+| 遞增 | 什麼時候 |
+|---|---|
+| 主版 `x` | 舊版不能再用，或產品大改版。由擁有者決定 |
+| 次版 `y` | 新功能，或使用者明顯感覺得到的改變；修訂歸零 |
+| 修訂 `z` | 修正問題、小幅調整 |
+
+- 一版有多項改動時，取最高的一級。
+- 版號只增不減，發過的不重用。
+- 只改文件或 CI、使用者不受影響時，不遞增版號。
+- 功能 PR 不改版號；發版 PR 集中改版號與 CHANGELOG。只有一個 PR 的版本可以直接在那個 PR 改。
+- CHANGELOG 用一般使用者看得懂的白話寫，不寫內部實作、協定名稱或 issue 編號。
+- 要改的檔案與發行流程見下面「版本與 Release」。
+
 ## 版本與 Release
 
 - 版本號放 `package.json` 的 `version`(語意化版本,起點 `0.1.0`)。`CHANGELOG.md` 每版一段 `## <版本>`,用一般使用者看得懂的白話寫這版改了什麼,不寫內部實作、協定名稱或 issue 編號。
