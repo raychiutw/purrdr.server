@@ -14,8 +14,8 @@
     "build:relay": "node scripts/relay-artifact.mjs"
   },
   "dependencies": {
-    "@noble/curves": "2.4.0",
-    "jose": "6.2.15"
+    "@noble/curves": "2.5.2",
+    "jose": "6.3.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.4.11",
