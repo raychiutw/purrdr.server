@@ -2,8 +2,7 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [master]
+  # 合併進 master 後由 deploy-stage.yml 呼叫,這裡不另外聽 push,免得同一個 commit 跑兩次。
   workflow_call:
 
 permissions:
@@ -19,29 +18,67 @@ jobs:
     name: 後台測試(vitest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # actions: read 給 verified-tree.sh 查 PR 的 CI;呼叫端(deploy-stage.yml)也要給同樣的權限。
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
+      # 合併後的 tree 若與 PR 通過的完整 CI 測過的相同,下面的驗證就略過;判斷不了時照常全跑。
+      - name: 這個 tree 是否已由 PR 驗證
+        id: verified
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verified-tree.sh
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.verified.outputs.verified != 'true'
         with:
           node-version: 24
           cache: npm
 
       - name: 安裝依賴
+        if: steps.verified.outputs.verified != 'true'
         run: npm ci
 
       # Release 頁面的「本版更新」取自 CHANGELOG.md,升版時要一起寫。
       - name: 版本說明
+        if: steps.verified.outputs.verified != 'true'
         run: |
           version="$(scripts/package-version.sh)"
           grep -qx "## $version" CHANGELOG.md || { echo "::error::CHANGELOG.md 缺少 ## $version 的版本說明"; exit 1; }
 
       - name: 型別檢查(含 wrangler types 是否最新)
+        if: steps.verified.outputs.verified != 'true'
         run: npm run typecheck
 
       - name: 測試
+        if: steps.verified.outputs.verified != 'true'
         run: npm test
 
       # 中繼可上傳產物;壓縮後超過免費方案 3 MB 上限會失敗。
       - name: 中繼建置產物(大小檢查)
+        if: steps.verified.outputs.verified != 'true'
         run: npm run build:relay
+
+      # 給合併後比對用:PR 測的是試合併的結果,記下它的 tree(整個 run 成功才算數)。
+      - name: 記下測過的 tree
+        id: tree
+        if: github.event_name == 'pull_request'
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "$tree" > "$RUNNER_TEMP/ci-tree.txt"
+          echo "sha=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: 上傳紀錄
+        if: github.event_name == 'pull_request'
+        # 沒有紀錄只會讓合併後照常跑完整驗證,不該擋 PR。
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-tree-${{ steps.tree.outputs.sha }}
+          path: ${{ runner.temp }}/ci-tree.txt
+          retention-days: 7
+          overwrite: true
