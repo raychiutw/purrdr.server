@@ -429,7 +429,7 @@ npx wrangler deploy --env stage
 
 ### 自動部署
 
-`.github/workflows/deploy-stage.yml`:合併進 `master`(或手動觸發)後,先跑與 PR 相同的型別檢查與測試,通過才對 stage 套 migration、再部署 stage。migration 失敗就停在那一步,不部署新程式。**production 不自動部署**,仍由使用者手動。
+`.github/workflows/deploy-stage.yml`:合併進 `master`(或手動觸發)後,先跑與 PR 相同的型別檢查與測試,通過才對 stage 套 migration、再部署 stage。合併後的內容(git tree)若與 PR 通過的完整 CI 測過的相同,就採用那次結果、不重跑;直接 push、手動觸發或判斷不了時照常全跑(`scripts/verified-tree.sh`)。migration 失敗就停在那一步,不部署新程式。**production 不自動部署**,仍由使用者手動。
 
 使用者要在 GitHub 的 environment `stage` 設兩個 secret(不進 repo):
 
