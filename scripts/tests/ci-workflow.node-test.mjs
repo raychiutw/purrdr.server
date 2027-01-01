@@ -57,6 +57,7 @@ test("完整驗證的每一步都在,只有 tree 已驗證時略過,失敗不放
 test("tree 比對只在 push 時執行,所以 PR 一定跑完整驗證", () => {
   const verified = steps.filter((step) => step.id === "verified");
   assert.equal(verified.length, 1);
+  assert.deepEqual(keys(verified[0]), ["env", "id", "if", "name", "run"]);
   assert.equal(verified[0].if, "github.event_name == 'push'");
   assert.equal(verified[0].run, "scripts/verified-tree.sh");
   assert.deepEqual(verified[0].env, { GH_TOKEN: "${{ github.token }}" });
@@ -66,11 +67,13 @@ test("tree 比對只在 push 時執行,所以 PR 一定跑完整驗證", () => {
 test("沒有其他步驟,checkout 取的是觸發這次執行的內容", () => {
   assert.equal(steps.length, 10);
   assert.match(steps[0].uses, /^actions\/checkout@[0-9a-f]{40}$/);
-  assert.equal("with" in steps[0], false);
+  assert.deepEqual(keys(steps[0]), ["uses"]);
 });
 
 test("PR 測完後才以實際測過的 tree 為名上傳紀錄,上傳失敗不擋 PR", () => {
   const [record, upload] = steps.slice(-2);
+  assert.deepEqual(keys(record), ["id", "if", "name", "run"]);
+  assert.deepEqual(keys(upload), ["continue-on-error", "if", "name", "uses", "with"]);
   assert.equal(record.id, "tree");
   assert.equal(record.if, "github.event_name == 'pull_request'");
   assert.equal(record.run, `tree="$(git rev-parse 'HEAD^{tree}')"\necho "$tree" > "$RUNNER_TEMP/ci-tree.txt"\necho "sha=$tree" >> "$GITHUB_OUTPUT"\n`);
