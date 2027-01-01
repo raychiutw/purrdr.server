@@ -6,6 +6,7 @@
 # true 的條件(全部成立):
 #   1. 由 push 觸發,且 checkout 的是觸發這次執行的 commit。
 #   2. 它是合併 commit(剛好兩個 parent);直接 push 的一般 commit 一律跑完整驗證。
+#      (在本機合併已通過 CI 的 PR 再 push,tree 相同時等同在 GitHub 合併。)
 #   3. 有一次 ci.yml 的 pull_request 執行整體成功,head 是第二個 parent,且測的 tree 與這個 commit 相同。
 #
 # 第 3 點不能只比對 PR head 的 tree:pull_request 測的是 GitHub 當下試合併的結果,與 head 本身可能不同。

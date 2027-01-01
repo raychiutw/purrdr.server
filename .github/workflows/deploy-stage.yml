@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   # 先確認與 PR 相同的型別檢查與測試已通過,失敗就不部署。
-  # 合併後的 tree 與 PR 完整 CI 測過的相同時不重跑;直接 push、手動觸發或判斷不了時照常全跑(見 scripts/verified-tree.sh)。
+  # 合併後的 tree 與 PR 完整 CI 測過的相同時不重跑;直接 push 的一般 commit、手動觸發或判斷不了時照常全跑(見 scripts/verified-tree.sh)。
   ci:
     name: 測試
     permissions:
