@@ -24,6 +24,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # 中繼版本守門要讀 HEAD^1
 
       # 合併後的 tree 若與 PR 通過的完整 CI 測過的相同,下面的驗證就略過;判斷不了時照常全跑。
       - name: 這個 tree 是否已由 PR 驗證
@@ -62,6 +64,11 @@ jobs:
       - name: 中繼建置產物(大小檢查)
         if: steps.verified.outputs.verified != 'true'
         run: npm run build:relay
+
+      # 產物與合併前的 base 不同就要升 relay/version.json,否則已部署的使用者不會更新。
+      - name: 中繼版本守門
+        if: steps.verified.outputs.verified != 'true'
+        run: node scripts/relay-version-guard.mjs HEAD^1
 
       # 給合併後比對用:PR 測的是試合併的結果,記下它的 tree(整個 run 成功才算數)。
       - name: 記下測過的 tree

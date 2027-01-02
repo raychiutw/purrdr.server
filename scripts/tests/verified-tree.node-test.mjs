@@ -99,6 +99,13 @@ test("淺層 checkout(actions/checkout 預設)也能判斷", () => {
   assert.equal(verify({ cwd: shallow }), YES);
 });
 
+test("只取兩層的 checkout(ci.yml 的 fetch-depth: 2)也能判斷", () => {
+  git("checkout", "-q", "master");
+  const shallow = join(work, "shallow-2");
+  git("clone", "-q", "--depth", "2", `file://${repo}`, shallow);
+  assert.equal(verify({ cwd: shallow }), YES);
+});
+
 test("直接 push 的一般 commit,即使 tree 測過也跑完整驗證", () => {
   assert.equal(verify({ commit: head }), NO);
 });

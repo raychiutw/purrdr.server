@@ -31,7 +31,7 @@ api() { # <repo 底下的路徑>;token 走 stdin,不出現在程序列表
 commit="$(git rev-parse --verify HEAD)" || finish false "讀不到 commit"
 [ "$commit" = "${GITHUB_SHA:-}" ] || finish false "checkout 的不是觸發這次執行的 commit"
 tree="$(git rev-parse --verify 'HEAD^{tree}')" || finish false "讀不到 tree"
-# 讀原始 commit 物件:淺層 checkout 沒有 parent 的內容,HEAD^2 會失敗。
+# 讀原始 commit 物件:深度 1 的 checkout 沒有 parent 的內容,HEAD^2 會失敗。
 parents="$(git cat-file commit HEAD | sed -n '/^$/q;s/^parent //p')" || finish false "讀不到 parent"
 [ "$(grep -c . <<< "$parents")" -eq 2 ] || finish false "不是 PR 的合併 commit"
 head="$(sed -n 2p <<< "$parents")"

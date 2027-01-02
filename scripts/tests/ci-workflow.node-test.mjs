@@ -40,7 +40,7 @@ test("完整驗證的每一步都在,只有 tree 已驗證時略過,失敗不放
   const full = steps.filter((step) => step.if === UNVERIFIED);
   assert.deepEqual(
     full.map((step) => step.name ?? step.uses.split("@")[0]),
-    ["actions/setup-node", "安裝依賴", "版本說明", "型別檢查(含 wrangler types 是否最新)", "測試", "中繼建置產物(大小檢查)"],
+    ["actions/setup-node", "安裝依賴", "版本說明", "型別檢查(含 wrangler types 是否最新)", "測試", "中繼建置產物(大小檢查)", "中繼版本守門"],
   );
   const commands = Object.fromEntries(full.map((step) => [step.name, step.run]));
   assert.equal(commands["安裝依賴"], "npm ci");
@@ -51,6 +51,8 @@ test("完整驗證的每一步都在,只有 tree 已驗證時略過,失敗不放
   assert.equal(commands["型別檢查(含 wrangler types 是否最新)"], "npm run typecheck");
   assert.equal(commands["測試"], "npm test");
   assert.equal(commands["中繼建置產物(大小檢查)"], "npm run build:relay");
+  // 第一個 parent:PR 是試合併前的 base,合併後是合併前的 master。
+  assert.equal(commands["中繼版本守門"], "node scripts/relay-version-guard.mjs HEAD^1");
   for (const step of full) assert.deepEqual(keys(step), step.uses ? ["if", "uses", "with"] : ["if", "name", "run"], step.name);
 });
 
@@ -65,9 +67,11 @@ test("tree 比對只在 push 時執行,所以 PR 一定跑完整驗證", () => {
 });
 
 test("沒有其他步驟,checkout 取的是觸發這次執行的內容", () => {
-  assert.equal(steps.length, 10);
+  assert.equal(steps.length, 11);
   assert.match(steps[0].uses, /^actions\/checkout@[0-9a-f]{40}$/);
-  assert.deepEqual(keys(steps[0]), ["uses"]);
+  // 只多取一層,給中繼版本守門讀 HEAD^1;不能指定 ref 之類會換掉內容的設定。
+  assert.deepEqual(keys(steps[0]), ["uses", "with"]);
+  assert.deepEqual(steps[0].with, { "fetch-depth": 2 });
 });
 
 test("PR 測完後才以實際測過的 tree 為名上傳紀錄,上傳失敗不擋 PR", () => {
