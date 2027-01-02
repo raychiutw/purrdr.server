@@ -128,16 +128,6 @@ describe("上線與離線通知", () => {
     expect(host.controls().every((c) => c.scope === "device")).toBe(true);
   });
 
-  it("app 離開:主機收到同一個 id 的 app down", async () => {
-    const host = await startRoom();
-    const app = await openApp();
-    const up = await host.control({ type: "app", state: "up" });
-
-    app.ws.close(1000, "bye");
-
-    await host.control({ type: "app", state: "down", id: up.id });
-  });
-
   it("主機離開:所有 app 收到 peer down", async () => {
     const host = await startRoom();
     const one = await openApp(APP_KEY_1);

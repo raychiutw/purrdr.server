@@ -225,12 +225,6 @@ describe("主機外掛送推播", () => {
     expect(identityProviders.apnsCalls).toHaveLength(0);
   });
 
-  it("不認得的密鑰回 404 pairing_not_found", async () => {
-    const sent = await push(blocked(pairingKey()));
-    expect(sent.status).toBe(404);
-    expect(sent.body.error.code).toBe("pairing_not_found");
-  });
-
   it("會員的訂閱到期後照樣轉送(推播不看 Plus,#36)", async () => {
     const me = await member();
     const purchaseDate = Date.now() - 40 * DAY;

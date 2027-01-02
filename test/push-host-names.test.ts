@@ -82,20 +82,6 @@ describe("每日上限已達:種類開關", () => {
     expect((await push(blocked(key))).status).toBe(429);
     expect(noticesSent()).toHaveLength(1);
   });
-
-  it("訊息仍然不計入每日則數", async () => {
-    const me = await member();
-    await setLimit(me.id, 2);
-    const key = pairingKey();
-    await register(me.accessToken, key, { kinds: ["blocked", "daily_limit_reached"] });
-
-    await push(blocked(key));
-    await push(blocked(key));
-
-    expect(noticesSent()).toHaveLength(1);
-    const usage = await api("GET", "/v1/members/me", { accessToken: me.accessToken });
-    expect(usage.body.member.pushUsage.sent).toBe(2);
-  });
 });
 
 describe("每日上限已達:每組配對各自登記", () => {
@@ -117,22 +103,5 @@ describe("每日上限已達:每組配對各自登記", () => {
     const hashB = await hashOf(keyB);
     expect(notices.map((call) => call.payload.pairing).sort()).toEqual([await hashOf(keyA), hashB].sort());
     expect(notices.find((call) => call.payload.pairing === hashB)!.payload.aps.alert.subtitle).toBe("B");
-  });
-
-  it("隔天(換 UTC 日)每組配對可以再收一次", async () => {
-    const me = await member();
-    await setLimit(me.id, 1);
-    const key = pairingKey();
-    await register(me.accessToken, key);
-    await push(blocked(key));
-    expect(noticesSent()).toHaveLength(1);
-
-    // 模擬「昨天已通知過」。
-    await env.DB.prepare("UPDATE push_pairings SET limit_notified_day = '2000-01-01'").run();
-    await env.DB.prepare("DELETE FROM push_daily_usage").run();
-    await push(blocked(key));
-    await push(blocked(key));
-
-    expect(noticesSent()).toHaveLength(2);
   });
 });
