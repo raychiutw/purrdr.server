@@ -388,7 +388,7 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 
 ### 版本查詢與可上傳的建置產物(#97、ADR-0021)
 
-- **版本查詢**:`GET /version`(不需金鑰、只收 GET,其他方法 405),回 `{ "version": "2.0.0" }`,帶 `Cache-Control: no-store`。版本來自 `relay/version.json`,在打包時寫進程式。App 用它比對已部署的版本。
+- **版本查詢**:`GET /version`(不需金鑰、只收 GET,其他方法 405),回 `{ "version": "2.0.1" }`,帶 `Cache-Control: no-store`。版本來自 `relay/version.json`,在打包時寫進程式。App 用它比對已部署的版本。
 - **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗證方式;2.0.0 起改房間金鑰,與 1.x 不相容)就升 `relay/version.json`;App 只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
 - **取得產物**:`npm run build:relay`(本機以 `wrangler deploy --dry-run` 打包,不連 Cloudflare),輸出到 `relay-artifact/`(不進 git):
   - `index.js`:單一 ES module(minify,不含 source map),匯出 `default`(fetch 入口)與 `Room`(Durable Object)。
