@@ -389,7 +389,8 @@ Android app 購買時要把會員 ID 放進 `obfuscatedAccountId`(對應 App Sto
 ### 版本查詢與可上傳的建置產物(#97、ADR-0021)
 
 - **版本查詢**:`GET /version`(不需金鑰、只收 GET,其他方法 405),回 `{ "version": "2.0.1" }`,帶 `Cache-Control: no-store`。版本來自 `relay/version.json`,在打包時寫進程式。App 用它比對已部署的版本。
-- **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗證方式;2.0.0 起改房間金鑰,與 1.x 不相容)就升 `relay/version.json`;App 只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
+- **版本規則**:語意化版本。改了中繼的行為(含連線協定或驗證方式;2.0.0 起改房間金鑰,與 1.x 不相容)就升 `relay/version.json`;App 與中繼 client(purrdr.host#ADR-0046)只在打包的版本比已部署的新時才上傳,同版不重複部署,打包版比已部署的舊時提示更新 App。
+- **版本守門**:CI 以 `scripts/relay-version-guard.mjs` 比對 base 與這次的建置產物(`index.js`、`manifest.json`),不同而沒升版、或版本變小就失敗。比的是 minify 後的內容,只改註解或格式不會擋;兩邊用同一份 `node_modules` 建置,所以升級打包工具造成的差異看不出來,要自己判斷要不要升版。CI 的 base 是 `HEAD^1`:PR 與合併 commit 都涵蓋整個 PR,一次直接 push 多個 commit 則只看最後一個。本機:`node scripts/relay-version-guard.mjs "$(git merge-base origin/master HEAD)"`。測試在 `scripts/tests/relay-version-guard.node-test.mjs`。
 - **取得產物**:`npm run build:relay`(本機以 `wrangler deploy --dry-run` 打包,不連 Cloudflare),輸出到 `relay-artifact/`(不進 git):
   - `index.js`:單一 ES module(minify,不含 source map),匯出 `default`(fetch 入口)與 `Room`(Durable Object)。
   - `manifest.json`:`version`、`mainModule`、`bytes`、`gzipBytes`,以及 multipart 上傳用的 metadata:`initialMetadata`(首次部署,含 `bindings` 的 DO binding、`observability`(關掉 invocation log)與 `migrations: { new_tag, new_sqlite_classes }`)、`updateMetadata`(更新,不帶 migration)。上傳 `PUT /accounts/{id}/workers/scripts/purrdr-relay`,metadata 放 `metadata` part,module 檔放以 `mainModule` 為名的 part。
